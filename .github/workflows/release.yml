@@ -1,0 +1,153 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Type-check and build UI bundle
+        working-directory: ui
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Upload UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-html
+          path: internal/mcpserver/app.html
+
+  package:
+    needs: build-ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            runner: macos-latest
+            swift_target: arm64-apple-macosx13.0
+          - goos: darwin
+            goarch: amd64
+            runner: macos-latest
+            swift_target: x86_64-apple-macosx13.0
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-latest
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download UI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-html
+          path: internal/mcpserver
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and package plugin archive
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          SWIFT_TARGET: ${{ matrix.swift_target }}
+          CGO_ENABLED: "0"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ -z "${VERSION}" || "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="0.1.0-dev"
+          fi
+          STAGE="dist/ghostwriter"
+          mkdir -p "${STAGE}/bin" "${STAGE}/assets" "${STAGE}/rules" "${STAGE}/skills/ghostwriter"
+
+          go build -trimpath -ldflags="-s -w" -o "${STAGE}/bin/ghostwriter" ./cmd/ghostwriter
+
+          if [[ "${GOOS}" == "darwin" ]]; then
+            swiftc -O -target "${SWIFT_TARGET}" cmd/ghostwriter-rec/main.swift -o "${STAGE}/bin/ghostwriter-rec"
+            chmod +x "${STAGE}/bin/ghostwriter-rec"
+          fi
+
+          chmod +x "${STAGE}/bin/ghostwriter"
+          cp plugin.json mcp_config.json LICENSE README.md "${STAGE}/"
+          cp assets/logo.svg "${STAGE}/assets/logo.svg"
+          cp rules/AGENTS.md "${STAGE}/rules/AGENTS.md"
+          cp skills/ghostwriter/SKILL.md "${STAGE}/skills/ghostwriter/SKILL.md"
+
+          ARCHIVE="ghostwriter_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
+          tar -C dist -czf "dist/${ARCHIVE}" ghostwriter
+          rm -rf "${STAGE}"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "${TAG}" dist/* \
+            --title "Ghostwriter ${TAG}" \
+            --generate-notes

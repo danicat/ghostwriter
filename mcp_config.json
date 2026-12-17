@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "ghostwriter": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec \"$1\" --data_dir \"$2\"",
+        "ghostwriter",
+        "${PLUGIN_ROOT}/bin/ghostwriter",
+        "${PLUGIN_DATA}"
+      ],
+      "tools": {
+        "open_ghostwriter": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

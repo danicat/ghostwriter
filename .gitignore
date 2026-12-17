@@ -1,0 +1,5 @@
+bin/
+ui/node_modules/
+ui/dist/
+*.ghostwriter/
+.DS_Store

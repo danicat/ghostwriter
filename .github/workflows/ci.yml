@@ -1,0 +1,67 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Type-check and build single-file UI
+        working-directory: ui
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go vet and race tests
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          go build -o bin/ghostwriter ./cmd/ghostwriter
+
+      - name: Check Apache-2.0 license headers
+        run: |
+          go install github.com/google/addlicense@latest
+          "$(go env GOPATH)/bin/addlicense" -check -c "Daniela Petruzalek" -l apache \
+            -ignore "ui/node_modules/**" \
+            -ignore "ui/dist/**" \
+            -ignore "bin/**" \
+            -ignore "internal/mcpserver/app.html" \
+            .
