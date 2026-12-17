@@ -49,7 +49,7 @@ import {
 } from './canvas';
 import { brandLogoSVG, icons } from './icons';
 
-const app = new App({ name: 'Ghostwriter', version: '0.1.0' }, {});
+const app = new App({ name: 'Ghostwriter', version: '0.1.1' }, {});
 
 let story: Story = {
   version: 1,
@@ -1050,6 +1050,7 @@ function buildCanonicalEnvelope(
   manifestPath?: string,
   extraContext?: string,
   explicitTarget?: string,
+  omitSelectedTarget = false,
 ): string {
   const lines: string[] = [`[Ghostwriter · ${contextType}]`];
   if (userNote.trim()) lines.push(userNote.trim());
@@ -1061,7 +1062,7 @@ function buildCanonicalEnvelope(
   if (activeSkills.length > 0) lines.push(`Skills: ${activeSkills.join(', ')}`);
   if (explicitTarget) {
     lines.push(`Target: ${explicitTarget}`);
-  } else if (selectedNodeId) {
+  } else if (!omitSelectedTarget && selectedNodeId) {
     const n = story.nodes.find((x) => x.id === selectedNodeId);
     if (n) lines.push(`Target: node ${n.id} (${n.kind}: ${n.title})`);
   }
@@ -1187,10 +1188,10 @@ async function handleMaterialiseSubmit(): Promise<void> {
     const pendingTaskCount = res.manifest?.pendingTasks?.length || 0;
     const resolved: Array<{ name: string; path?: string }> = res.manifest?.resolvedSkills || [];
     const skillInstructions = activeSkills.length > 0
-      ? ` Mandatory pre-draft step: call read_file fresh on every skill listed in resolvedSkills[] (${resolved.map((s) => s.path ? `${s.name}: ${s.path}` : s.name).join('; ')}) before writing, even if loaded earlier in this session. Enforce every rule in those skills and run a strict self-audit against them (including translating raw code symbols or API identifiers from canvas/research cards into plain language unless code is explicitly requested) before saving the final output.`
-      : '';
+      ? ` Follow Ghostwriter's 3-phase Materialise workflow (skills/ghostwriter/SKILL.md) to load resolvedSkills[] in their proper phases (${resolved.map((s) => s.path ? `${s.name}: ${s.path}` : s.name).join('; ')}) so raw canvas material stays isolated from the voice draft.`
+      : ` Follow Ghostwriter's 3-phase Materialise workflow (skills/ghostwriter/SKILL.md) so raw canvas material stays isolated from the voice draft.`;
     const taskInstructions = pendingTaskCount > 0
-      ? ` Also process the ${pendingTaskCount} pending task card(s) listed in pendingTasks[] in materialise.json (either updating the canvas first or applying their structural instructions during drafting, and marking executed task cards with tags=["task-done"]).`
+      ? ` Process the ${pendingTaskCount} pending task card(s) listed in pendingTasks[] in materialise.json during Phase 1 (updating the canvas and marking executed task cards with tags=["task-done"]).`
       : '';
     const hasCitations = story.nodes.some((n) => n.kind === 'note' && n.citation);
     const hasCopyeditOnly = story.nodes.some((n) => n.kind === 'note' && n.copyeditOnly);
@@ -1204,6 +1205,8 @@ async function handleMaterialiseSubmit(): Promise<void> {
       note,
       res.manifestPath,
       `${story.timelines.length} timeline(s), ${story.nodes.length} node(s), ${assetCount} local asset file(s), ${story.edges.length} edge(s).`,
+      undefined,
+      true,
     );
 
     const sent = await dispatchAgentMessage(envelope, 'Sent to Antigravity to materialise.');

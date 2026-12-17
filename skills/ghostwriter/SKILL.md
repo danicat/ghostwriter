@@ -3,20 +3,20 @@ name: ghostwriter
 description: >
   Open and manipulate every aspect of the Ghostwriter Sacred Timeline and
   multimodal mind-map canvas, run research topics that populate reviewable
-  canvas cards, and materialise voice notes, images, videos, files, URLs, and
-  written notes into complete narratives while strictly enforcing story-selected
-  skills.
+  canvas cards, generate Nano Banana 3 diagrams and covers, execute canvas
+  tasks, and materialise voice notes, images, videos, files, URLs, and notes
+  into narratives via a 3-phase isolated pipeline.
 license: Apache-2.0
 metadata:
   category: writing
   tags: "ghostwriter, storytelling, timeline, mind-map, multimodal, mcp-app, cat-verse"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # Ghostwriter
 
-Ghostwriter turns a visual story graph into finished creative or technical narratives.
+Ghostwriter owns storytelling, unrestricted messy multimodal capture, Sacred Timelines/branches/arcs, and phased Materialise. Creative copyediting and advisory prose linters (`fog`, `slop`, `vale`) belong to Speedgrapher (when installed), never to Ghostwriter.
 
 ## Canvas Tools
 
@@ -26,28 +26,53 @@ Ghostwriter turns a visual story graph into finished creative or technical narra
 - **Edges**: `connect_story_nodes`, `update_story_edge`, `delete_story_edge`
 - **Clusters**: `add_story_cluster`, `update_story_cluster`, `delete_story_cluster`
 
-Every write increments the story's revision so the open Ghostwriter canvas refreshes live automatically. Follow a batch of edits with `open_ghostwriter(story_dir=...)` to focus the pane.
+Every write increments `story.revision` so the open canvas refreshes live automatically. Follow any batch of graph edits with `open_ghostwriter(story_dir=...)` to focus the side pane.
 
-## Workflow
+## Handoff Workflows
 
-1. **Co-author the graph**: Inspect with `get_story_graph` and manipulate nodes, branches, edges, clusters, title, or active skills with the tools above.
-2. **Research topics (`[Ghostwriter · Research]`)**:
-   - Use `search_web` or a research agent to investigate the topic node.
-   - Create 3 to 5 concise reviewable cards via `add_story_node` (`kind: "url"` or `"note"`, `tags: ["research-finding", "unreviewed"]`), fanned out near the topic node's coordinates.
-   - Link each card to the topic node via `connect_story_nodes` (`label: "finding"`), then call `open_ghostwriter(story_dir=...)`.
-3. **Illustrations, diagrams & cover/key visuals (`[Ghostwriter · Illustrate]`)**:
-   - Inspect `story.json` (including connected nodes, cluster context, and timeline `narrative`) for the target `illustration` card or timeline cover/key visual (blog hero, book cover, poster, chapter opener, etc.).
-   - Generate the artwork with **Nano Banana 3** matching the requested role and aspect ratio (clean, uncluttered, one clear concept, legible labels, high contrast on light and dark backgrounds).
-   - Attach the generated PNG directly using `update_story_node(node_id=..., file_path=..., tags=["illustration", "unreviewed"])` for diagram cards or `update_story_timeline(timeline_id=..., hero_file_path=..., hero_role=..., hero_aspect=...)` for cover/key visuals, then call `open_ghostwriter(story_dir=...)`.
-4. **Canvas task cards (`[Ghostwriter · Task]`)**:
-   - Inspect `story.json` for the target `task` card, its cluster peers, and connected cards.
-   - Execute the requested canvas edit using Ghostwriter's CRUD tools (summarising/replacing a group, splitting a card into multiple beats, reorganising connections, etc.).
-   - Mark the task card done with `update_story_node(node_id=..., tags=["task-done"])` (or delete it if replaced), then call `open_ghostwriter(story_dir=...)`.
-5. **Materialise a narrative (`[Ghostwriter · Materialise]`)**:
-   - Read `<storyDir>/materialise.json` first, including any batched `pendingTasks[]`.
-   - **Fresh-load every skill**: Call `read_file` on every `resolvedSkills[].path` right before drafting, even if the skill was loaded earlier in the conversation. Never skip a listed skill; if a listed skill is unresolved on disk, load it via `kungfu` or report the missing skill explicitly.
-   - Call `read_file` on every file path in `assets[]` so voice notes, images, videos, PDFs, and attached documents all inform the draft.
-   - Anchor the piece around each timeline's broad-strokes `narrative` (the Sacred Timeline's overarching through-line and each branch's subplot arc), follow `timelines` in `timelineT` order, place timeline-anchored `clusters` (`timelineId`/`timelineT`) at their exact spine positions, weave branches at their `forkT`/`mergeT` points, and honor `edges` (which may connect nodes and/or clusters: `node -> node`, `cluster -> node`, `node -> cluster`, or `cluster -> cluster`) — especially dashed narrative callback `arc` edges (`style: "arc"`), where you explicitly recall and weave the source card or cluster into the target card or cluster.
-   - **Honor note editorial flags**: Preserve `citation: true` notes verbatim (full exact quote); treat `copyeditOnly: true` notes at face value (fix typos/grammar only, keeping tone and voice intact).
-   - **Translate raw source cards**: For unflagged notes and research cards, do not copy raw API symbols, config keys, or inline code into reader prose unless the user explicitly requested a code tutorial or API reference.
-   - **Self-audit before saving**: Check the completed draft against every constraint of every loaded skill (for example: audit all backticks and implementation leaks for `plain-english`; run `fog`/`slop`/`vale` for `readability`; apply voice filters for `my-voice`). Fix all violations before saving the final file to disk and presenting it to the user.
+### 1. Research (`[Ghostwriter · Research]`)
+1. Read `story.json` (or call `get_story_graph`) and inspect the `Target:` node ID and topic.
+2. Run `search_web` or a `research` subagent to gather concrete facts and primary sources.
+3. Add 3 to 5 reviewable cards via `add_story_node` (`kind: "url"` or `"note"`, `tags: ["research-finding", "unreviewed"]`), fanned out near the topic node (matching `cluster_id` if inside a cluster).
+4. Link each finding to the topic node with `connect_story_nodes` (`direction: "directed"`, `label: "finding"`), then call `open_ghostwriter(story_dir=...)`.
+
+### 2. Illustrate (`[Ghostwriter · Illustrate]`)
+1. Read `story.json` (including connected nodes, cluster context, and timeline `narrative`) for the target `illustration` card or timeline cover/key visual (blog hero, book cover, poster, title illustration).
+2. Generate the artwork with **Nano Banana 3** matching the requested role and aspect ratio (one clear concept, legible text labels for diagrams, strong contrast on light and dark backgrounds).
+3. Attach the PNG via `update_story_node(story_dir=..., node_id=..., file_path=..., tags=["illustration", "unreviewed"])` for cards, or `update_story_timeline(story_dir=..., timeline_id=..., hero_file_path=..., hero_role=..., hero_aspect=...)` for timeline covers. Call `open_ghostwriter(story_dir=...)`.
+
+### 3. Canvas Task (`[Ghostwriter · Task]`)
+1. Read `story.json` for the target `task` node, its instructions (`body`), its `clusterId` peers, and connected edges.
+2. Execute the requested graph edit directly with Ghostwriter's CRUD tools (summarising/replacing a group, splitting a beat into multiple cards, reorganising links, etc.).
+3. Mark the task card done with `update_story_node(story_dir=..., node_id=..., tags=["task-done"])` (or delete it if replaced), then call `open_ghostwriter(story_dir=...)`.
+
+### 4. Phased Materialise (`[Ghostwriter · Materialise]`)
+
+Never run Materialise as one flat pass that loads raw canvas dumps, assets, and every skill into the same context window. Execute **3 isolated phases** using `run_workflow` or separate subagents (`invoke_subagent`) so raw spec dumps never contaminate the prose writer's context:
+
+#### Phase 1: Distill -> Story IR (Isolated Context)
+- **Inputs**: `materialise.json`, every local file in `assets[]` (voice notes, images, videos, PDFs, attached docs), and **only** domain/reference skills (load zero voice, SEO, or lint skills in Phase 1).
+- **Tasks**:
+  - Process any batched `pendingTasks[]` first (updating the canvas and marking executed tasks `tags: ["task-done"]` when they request graph edits).
+  - Never police what the user dropped onto canvas notes.
+  - Anchor the narrative around each timeline's `narrative`, follow `timelines[]` sorted by `timelineT` (note that timeline-anchored cluster members inherit their cluster's `timelineId`/`timelineT`), weave branches at `forkT`/`mergeT`, and honor edges (`node`/`cluster` links and dashed callback `arc` edges).
+  - Preserve editorial locks losslessly:
+    - `citation: true`: verbatim lock (exact full quote, zero paraphrasing or trimming).
+    - `copyeditOnly: true`: face-value lock (grammar/typo fixes only; keep tone and phrasing intact).
+- **Output**:
+  1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `illustration` cards, plus explicit verbatim/copyedit locks).
+  2. A **quarantined evidence/B-roll ledger** (raw citations, URLs, spec details, and background facts kept separate from the narrative beats).
+
+#### Phase 2: Blind Voice Draft (Fresh Isolated Context)
+- **Inputs**: **ONLY** the Phase 1 Story IR, verbatim/copyedit locks, target format (`targetFormat` / `customFormat`) and `instructions`, active clarity/voice skills from `resolvedSkills[]` (such as `plain-english` and `my-voice`, fresh-read via `read_file`), and optionally 2-3 curated workspace excerpts matching the target form.
+- **Strict isolation**: This writer NEVER sees raw `materialise.json`, raw spec dumps, or unflagged research cards.
+- **Output**: Save the finished draft to disk (`outputPath` if specified, otherwise `<storyDir>/<storySlug>-<targetFormat>.md`). Do **not** run `fog`, `slop`, or `vale` in Ghostwriter.
+
+#### Phase 3: Optional Cold-Reader Marginalia & Speedgrapher Handoff (Fresh Isolated Context)
+- **Inputs**: **ONLY** the rendered draft from Phase 2 plus a 1-line reader floor (who the reader is and what they know).
+- **Task**: Act as a blind first-time reader and inject **at most 5 to 7** typed inline review comments directly below the relevant paragraphs on disk using Speedgrapher's standard HTML comment syntax:
+  `<!-- review(id="r1", quote="short anchor excerpt"): [TAG] Concise reader reaction. -->`
+  Allowed tags: `[LOST]`, `[SKIMMING]`, `[SPEC-DUMP]`, `[META]`, and positive `[WANT MORE]` sparks.
+- **Handoff**:
+  - If `open_speedgrapher` is available in this session, call `open_speedgrapher(workspace=<active workspace>, path=<draft path>, mode="reviewer")` (or `"editor"`) so the user can review the marginalia and polish the draft in Speedgrapher.
+  - If Speedgrapher is **not** installed, skip `open_speedgrapher` cleanly, link the saved Markdown file in chat, and keep standalone Ghostwriter working without errors.

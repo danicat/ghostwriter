@@ -554,14 +554,22 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		format = "short_story"
 	}
 
+	clustersByID := make(map[string]Cluster, len(st.Clusters))
+	for _, cl := range st.Clusters {
+		clustersByID[cl.ID] = cl
+	}
+
 	nodesByTimeline := map[string][]Node{}
 	var floating []Node
 	var pendingTasks []Node
 	var assets []AssetRef
 
 	for _, n := range st.Nodes {
-		if n.Kind == KindTask && !hasTag(n.Tags, "task-done") {
-			pendingTasks = append(pendingTasks, n)
+		if n.Kind == KindTask {
+			if !hasTag(n.Tags, "task-done") {
+				pendingTasks = append(pendingTasks, n)
+			}
+			continue
 		}
 		if n.AssetRelPath != "" {
 			n.AssetAbsPath = filepath.Join(st.FolderPath, n.AssetRelPath)
@@ -572,6 +580,12 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 				AbsPath:  n.AssetAbsPath,
 				MimeType: n.MimeType,
 			})
+		}
+		if n.TimelineID == "" && n.ClusterID != "" {
+			if cl, ok := clustersByID[n.ClusterID]; ok && cl.TimelineID != "" {
+				n.TimelineID = cl.TimelineID
+				n.TimelineT = cl.TimelineT
+			}
 		}
 		if n.TimelineID != "" {
 			nodesByTimeline[n.TimelineID] = append(nodesByTimeline[n.TimelineID], n)
@@ -640,6 +654,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 
 	manifest := &MaterialiseManifest{
 		StoryTitle:       st.Title,
+		StorySlug:        st.Slug,
 		StoryDir:         st.FolderPath,
 		StoryDescription: st.Description,
 		Skills:           skills,
@@ -673,6 +688,11 @@ func (s *Store) DiscoverSkills(workspaceDir string) []SkillInfo {
 	seen := map[string]bool{}
 	var out []SkillInfo
 
+	isDirFollowingSymlinks := func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.IsDir()
+	}
+
 	scanSkillsRoot := func(root, source string) {
 		if root == "" {
 			return
@@ -682,10 +702,14 @@ func (s *Store) DiscoverSkills(workspaceDir string) []SkillInfo {
 			return
 		}
 		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			skillFile := filepath.Join(root, e.Name(), "SKILL.md")
+			entryDir := filepath.Join(root, e.Name())
+			if !isDirFollowingSymlinks(entryDir) {
+				continue
+			}
+			skillFile := filepath.Join(entryDir, "SKILL.md")
 			raw, err := os.ReadFile(skillFile)
 			if err != nil {
 				continue
@@ -719,10 +743,14 @@ func (s *Store) DiscoverSkills(workspaceDir string) []SkillInfo {
 		pluginsDir := filepath.Join(home, ".gemini", "config", "plugins")
 		if plugins, err := os.ReadDir(pluginsDir); err == nil {
 			for _, p := range plugins {
-				if !p.IsDir() {
+				if strings.HasPrefix(p.Name(), ".") {
 					continue
 				}
-				scanSkillsRoot(filepath.Join(pluginsDir, p.Name(), "skills"), "plugin")
+				pluginDir := filepath.Join(pluginsDir, p.Name())
+				if !isDirFollowingSymlinks(pluginDir) {
+					continue
+				}
+				scanSkillsRoot(filepath.Join(pluginDir, "skills"), "plugin")
 			}
 		}
 	}

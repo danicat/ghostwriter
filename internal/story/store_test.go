@@ -233,3 +233,85 @@ func TestStoreLifecycleAndMaterialise(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverSkillsFollowsSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	skillsRoot := filepath.Join(wsDir, "skills")
+	targetSkillDir := filepath.Join(tmp, "external-skill")
+	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(targetSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "---\nname: symlinked-skill\ndescription: A skill linked via symlink\n---\n# Symlinked Skill\n"
+	if err := os.WriteFile(filepath.Join(targetSkillDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetSkillDir, filepath.Join(skillsRoot, "symlinked-skill")); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+
+	stStore, err := NewStore(filepath.Join(tmp, "data"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	found := stStore.DiscoverSkills(wsDir)
+	matched := false
+	for _, sk := range found {
+		if sk.Name == "symlinked-skill" && sk.Source == "workspace" && sk.Path != "" {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("expected symlinked-skill to be discovered via symlink, got: %+v", found)
+	}
+}
+
+func TestMaterialiseInheritsAnchoredClusterTimelineAndDeduplicatesTasks(t *testing.T) {
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	stStore, err := NewStore(filepath.Join(tmp, "data"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	st, err := stStore.CreateStory(wsDir, "Cluster Story", "Testing anchored clusters")
+	if err != nil {
+		t.Fatalf("CreateStory: %v", err)
+	}
+	st.Clusters = []Cluster{
+		{ID: "cl-1", Title: "Act I", TimelineID: "main", TimelineT: 25},
+	}
+	st.Nodes = []Node{
+		{ID: "n-member", Kind: KindNote, Title: "Cluster Beat", ClusterID: "cl-1", TimelineID: "", TimelineT: 50},
+		{ID: "n-float", Kind: KindNote, Title: "Truly Floating", TimelineID: "", TimelineT: 50},
+		{ID: "t-pending", Kind: KindTask, Title: "Pending Task", TimelineID: "main", TimelineT: 30},
+		{ID: "t-done", Kind: KindTask, Title: "Done Task", Tags: []string{"task-done"}, TimelineID: "main", TimelineT: 10},
+	}
+	if err := stStore.SaveStory(st); err != nil {
+		t.Fatalf("SaveStory: %v", err)
+	}
+
+	manifest, _, err := stStore.WriteMaterialiseManifest(st, MaterialiseRequest{TargetFormat: "blog_post"})
+	if err != nil {
+		t.Fatalf("WriteMaterialiseManifest: %v", err)
+	}
+	if manifest.StorySlug != "cluster-story" {
+		t.Fatalf("expected StorySlug=cluster-story, got %q", manifest.StorySlug)
+	}
+	if len(manifest.PendingTasks) != 1 || manifest.PendingTasks[0].ID != "t-pending" {
+		t.Fatalf("expected 1 pending task (t-pending), got %+v", manifest.PendingTasks)
+	}
+	if len(manifest.FloatingNodes) != 1 || manifest.FloatingNodes[0].ID != "n-float" {
+		t.Fatalf("expected only n-float in FloatingNodes, got %+v", manifest.FloatingNodes)
+	}
+	if len(manifest.Timelines) != 1 || len(manifest.Timelines[0].Nodes) != 1 {
+		t.Fatalf("expected 1 node on main timeline (n-member only, no duplicated tasks), got %+v", manifest.Timelines)
+	}
+	if got := manifest.Timelines[0].Nodes[0]; got.ID != "n-member" || got.TimelineT != 25 {
+		t.Fatalf("expected n-member to inherit cluster timelineT=25, got %+v", got)
+	}
+}

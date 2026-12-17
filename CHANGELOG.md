@@ -2,6 +2,18 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.1.1] - 2026-12-17
+
+### Changed
+- **3-phase isolated Materialise**: Replaced monolithic single-pass Materialise in `skills/ghostwriter/SKILL.md` with three isolated phases (Phase 1 Distill -> Story IR + quarantined evidence ledger, Phase 2 Blind Voice Draft, Phase 3 Optional Cold-Reader Marginalia + optional Speedgrapher handoff) and removed prose linting (`fog`/`slop`/`vale`) from Ghostwriter.
+- **Slimmed `rules/AGENTS.md`**: Trimmed from 9.8 KB down to a 1.7 KB trigger router pointing to `skills/ghostwriter/SKILL.md`.
+- **UI Materialise handoff**: Deferred skill loading to the 3-phase Materialise workflow and stopped leaking a stray selected node as `Target:` on whole-story Materialise.
+
+### Fixed
+- **Symlinked skill & plugin discovery**: `DiscoverSkills` now follows symlinks via `os.Stat` when scanning skill and plugin directories.
+- **Timeline-anchored cluster manifest split**: Member nodes of timeline-anchored clusters now inherit `cluster.timelineId` and `cluster.timelineT` in `materialise.json` instead of landing in `floatingNodes[]`.
+- **Manifest cleanups**: Added `storySlug` to `materialise.json` and stopped duplicating `task` nodes inside `timelines[].nodes` or `floatingNodes[]`.
+
 ## [0.1.0] - 2026-12-17
 
 Initial open-source release of **Ghostwriter**, a local-first Antigravity MCP App in the Cat-Verse family.
