@@ -24,7 +24,7 @@ permissions:
   contents: write
 
 jobs:
-  build-ui:
+  build-go-binaries:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -37,6 +37,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
+      - name: Test Node launcher trampoline
+        run: node --test bin/launch.test.mjs
+
       - name: Type-check and build UI bundle
         working-directory: ui
         run: |
@@ -44,104 +47,72 @@ jobs:
           npx tsc --noEmit
           npm run build
 
-      - name: Upload UI artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-html
-          path: internal/mcpserver/app.html
-
-  package:
-    needs: build-ui
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: darwin
-            goarch: arm64
-            runner: macos-latest
-            swift_target: arm64-apple-macosx13.0
-          - goos: darwin
-            goarch: amd64
-            runner: macos-latest
-            swift_target: x86_64-apple-macosx13.0
-          - goos: linux
-            goarch: amd64
-            runner: ubuntu-latest
-          - goos: linux
-            goarch: arm64
-            runner: ubuntu-latest
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download UI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: app-html
-          path: internal/mcpserver
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Build and package plugin archive
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          SWIFT_TARGET: ${{ matrix.swift_target }}
-          CGO_ENABLED: "0"
+      - name: Cross-compile Ghostwriter binaries
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ -z "${VERSION}" || "${GITHUB_REF_TYPE}" != "tag" ]]; then
-            VERSION="0.1.0-dev"
-          fi
-          STAGE="dist/ghostwriter"
-          mkdir -p "${STAGE}/bin" "${STAGE}/assets" "${STAGE}/rules" "${STAGE}/skills/ghostwriter"
+          mkdir -p dist
+          for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64" "windows amd64"; do
+            set -- ${target}
+            GOOS="$1"
+            GOARCH="$2"
+            EXT=""
+            if [[ "${GOOS}" == "windows" ]]; then
+              EXT=".exe"
+            fi
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="-s -w" \
+              -o "dist/ghostwriter-${GOOS}-${GOARCH}${EXT}" \
+              ./cmd/ghostwriter
+          done
 
-          go build -trimpath -ldflags="-s -w" -o "${STAGE}/bin/ghostwriter" ./cmd/ghostwriter
-
-          if [[ "${GOOS}" == "darwin" ]]; then
-            swiftc -O -target "${SWIFT_TARGET}" cmd/ghostwriter-rec/main.swift -o "${STAGE}/bin/ghostwriter-rec"
-            chmod +x "${STAGE}/bin/ghostwriter-rec"
-          fi
-
-          chmod +x "${STAGE}/bin/ghostwriter"
-          cp plugin.json mcp_config.json LICENSE README.md "${STAGE}/"
-          cp assets/logo.svg "${STAGE}/assets/logo.svg"
-          cp rules/AGENTS.md "${STAGE}/rules/AGENTS.md"
-          cp skills/ghostwriter/SKILL.md "${STAGE}/skills/ghostwriter/SKILL.md"
-
-          ARCHIVE="ghostwriter_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
-          tar -C dist -czf "dist/${ARCHIVE}" ghostwriter
-          rm -rf "${STAGE}"
-
-      - name: Upload release archive
+      - name: Upload Go release binaries
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*.tar.gz
+          name: release-go-binaries
+          path: dist/ghostwriter-*
+
+  build-macos-recorder:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile native macOS microphone helper (arm64 + amd64)
+        run: |
+          mkdir -p dist
+          swiftc -O -target arm64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o dist/ghostwriter-rec-darwin-arm64
+          swiftc -O -target x86_64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o dist/ghostwriter-rec-darwin-amd64
+          chmod +x dist/ghostwriter-rec-darwin-arm64 dist/ghostwriter-rec-darwin-amd64
+
+      - name: Upload macOS recorder helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-recorder
+          path: dist/ghostwriter-rec-*
 
   release:
-    needs: package
+    needs: [build-go-binaries, build-macos-recorder]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download all release archives
+      - name: Download all release binaries
         uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
 
-      - name: Generate checksums
+      - name: Generate SHA-256 checksums
         working-directory: dist
-        run: sha256sum *.tar.gz > SHA256SUMS.txt
+        run: sha256sum * > checksums.txt
 
       - name: Publish GitHub Release
         env:

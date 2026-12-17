@@ -1,4 +1,7 @@
-bin/
+bin/ghostwriter
+bin/ghostwriter-*
+bin/ghostwriter.exe
+bin/ghostwriter-*.exe
 ui/node_modules/
 ui/dist/
 *.ghostwriter/

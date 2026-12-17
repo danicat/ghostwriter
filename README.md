@@ -11,14 +11,22 @@
 - **Version history and replay**: Browse and restore automatic or manual checkpoints, and replay story evolution step by step.
 - **Host-agent delegated AI**: Ghostwriter never asks for separate API keys. Research, Nano Banana 3 illustrations, canvas Task cards, and Materialise handoffs route cleanly through your active Antigravity conversation and enforce every story-selected Agent Skill.
 
-## Install locally
+## Install
+
+```bash
+agy plugin install https://github.com/danicat/ghostwriter
+```
+
+No Go toolchain or manual binary download is required. On first launch, Ghostwriter automatically downloads and SHA-256-verifies the matching release binary for your OS and architecture (including the native macOS microphone helper).
+
+## Build from source (local dev)
 
 ```bash
 chmod +x scripts/install.sh
 ./scripts/install.sh
 ```
 
-This builds the single-file Vite UI, embeds it into the Go MCP server binary, compiles the native macOS microphone helper (`ghostwriter-rec`) when `swiftc` is present, and installs the plugin to `~/.gemini/config/plugins/ghostwriter/`.
+This builds the single-file Vite UI, embeds it into the Go MCP server binary, compiles `ghostwriter-rec` on macOS when `swiftc` is available, and installs the local dev build into `~/.gemini/config/plugins/ghostwriter/` (local dev builds always take precedence over downloaded release binaries).
 
 ## Fast UI iteration
 

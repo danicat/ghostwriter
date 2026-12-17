@@ -37,6 +37,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
+      - name: Test Node launcher trampoline
+        run: node --test bin/launch.test.mjs
+
       - name: Type-check and build single-file UI
         working-directory: ui
         run: |
@@ -62,6 +65,6 @@ jobs:
           "$(go env GOPATH)/bin/addlicense" -check -c "Daniela Petruzalek" -l apache \
             -ignore "ui/node_modules/**" \
             -ignore "ui/dist/**" \
-            -ignore "bin/**" \
+            -ignore "bin/ghostwriter*" \
             -ignore "internal/mcpserver/app.html" \
             .

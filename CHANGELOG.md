@@ -2,6 +2,15 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.1.2] - 2026-12-17
+
+### Added
+- **One-command clean-machine install (`agy plugin install https://github.com/danicat/ghostwriter`)**: Added zero-dependency Node 18+ launcher trampoline (`bin/launch.mjs` + `bin/launch.test.mjs`) that downloads and SHA-256-verifies the matching release binary (and macOS `ghostwriter-rec` helper) on first run with no Go toolchain required.
+- **Windows & cross-platform standalone release binaries**: Updated `.github/workflows/release.yml` to cross-compile `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, `windows/amd64`, macOS `ghostwriter-rec` helpers, and `checksums.txt`.
+
+### Changed
+- **MCP config & README**: Switched `mcp_config.json` to invoke `node ${PLUGIN_ROOT}/bin/launch.mjs --data_dir ${PLUGIN_DATA}` and simplified `README.md` install instructions.
+
 ## [0.1.1] - 2026-12-17
 
 ### Changed

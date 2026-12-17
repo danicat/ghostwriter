@@ -39,6 +39,7 @@ cp "${ROOT_DIR}/mcp_config.json" "${PLUGIN_DIR}/mcp_config.json"
 cp "${ROOT_DIR}/assets/logo.svg" "${PLUGIN_DIR}/assets/logo.svg"
 cp "${ROOT_DIR}/rules/AGENTS.md" "${PLUGIN_DIR}/rules/AGENTS.md"
 cp "${ROOT_DIR}/skills/ghostwriter/SKILL.md" "${PLUGIN_DIR}/skills/ghostwriter/SKILL.md"
+cp "${ROOT_DIR}/bin/launch.mjs" "${PLUGIN_DIR}/bin/launch.mjs"
 # Replace binaries via fresh inodes so macOS Apple Silicon code signatures never invalidate in place.
 cp "${ROOT_DIR}/bin/ghostwriter" "${PLUGIN_DIR}/bin/ghostwriter.tmp"
 chmod +x "${PLUGIN_DIR}/bin/ghostwriter.tmp"
