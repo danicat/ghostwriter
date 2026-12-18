@@ -81,7 +81,15 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) detectBackend() {
-	// 1. Check sibling ghostwriter-rec native helper (macOS AVFoundation).
+	// 1. Check explicit GHOSTWRITER_REC_PATH (set by bin/launch.mjs for versioned cacheDir helpers).
+	if envRec := strings.TrimSpace(os.Getenv("GHOSTWRITER_REC_PATH")); envRec != "" {
+		if info, err := os.Stat(envRec); err == nil && !info.IsDir() {
+			m.helperPath = envRec
+			m.backendName = "avfoundation"
+			return
+		}
+	}
+	// 2. Check sibling ghostwriter-rec native helper (local dev builds in PLUGIN_ROOT/bin).
 	if exe, err := os.Executable(); err == nil {
 		candidate := filepath.Join(filepath.Dir(exe), "ghostwriter-rec")
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {

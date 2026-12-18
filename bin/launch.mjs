@@ -16,13 +16,17 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const PLUGIN_NAME = 'ghostwriter';
 const BINARY_NAME = 'ghostwriter';
 const RECORDER_NAME = 'ghostwriter-rec';
 const FETCH_TIMEOUT_MS = 60_000;
+const IGNORABLE_PRUNE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM']);
+const RACE_RENAME_CODES = new Set(['EEXIST', 'EBUSY', 'EPERM']);
 
 export function mapPlatform(platform = process.platform, arch = process.arch) {
   const osMap = {
@@ -69,39 +73,86 @@ export function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-export function resolveExistingBinary(binDir, version, platformInfo) {
-  const { goos, goarch, ext } = platformInfo;
-  const candidates = [
-    path.join(binDir, `${BINARY_NAME}${ext}`),
-    path.join(binDir, `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`),
-    path.join(binDir, `${BINARY_NAME}-${goos}-${goarch}${ext}`),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const st = fs.statSync(candidate);
-      if (st.isFile()) return candidate;
-    } catch {
-      // Try next candidate.
+export function parseDataDirArg(argv = process.argv.slice(2)) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--data_dir' || arg === '-data_dir') {
+      const val = (argv[i + 1] || '').trim();
+      if (val && !val.includes('${PLUGIN_DATA}')) return val;
+    } else if (arg.startsWith('--data_dir=') || arg.startsWith('-data_dir=')) {
+      const val = arg.slice(arg.indexOf('=') + 1).trim();
+      if (val && !val.includes('${PLUGIN_DATA}')) return val;
     }
   }
-  return null;
+  return '';
 }
 
-export function pruneOldCachedBinaries(binDir, keepFileName) {
+export function resolveCacheDir({
+  env = process.env,
+  argv = process.argv.slice(2),
+  platform = process.platform,
+  homeDir = os.homedir(),
+} = {}) {
+  const envData = String(env.PLUGIN_DATA || '').trim();
+  const argData = parseDataDirArg(argv);
+  const pluginDataDir = (envData && !envData.includes('${PLUGIN_DATA}')) ? envData : argData;
+  if (pluginDataDir) {
+    return path.join(pluginDataDir, 'bin');
+  }
+
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Caches', PLUGIN_NAME, 'bin');
+  }
+  if (platform === 'win32') {
+    const localAppData = String(env.LOCALAPPDATA || '').trim() || path.join(homeDir, 'AppData', 'Local');
+    return path.join(localAppData, PLUGIN_NAME, 'Cache', 'bin');
+  }
+  const xdgCache = String(env.XDG_CACHE_HOME || '').trim() || path.join(homeDir, '.cache');
+  return path.join(xdgCache, PLUGIN_NAME, 'bin');
+}
+
+function isExistingFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDevOverride(pluginRoot, platformInfo) {
+  const devBin = path.join(pluginRoot, 'bin', `${BINARY_NAME}${platformInfo.ext}`);
+  if (!isExistingFile(devBin)) {
+    return null;
+  }
+  let recPath = null;
+  if (platformInfo.goos === 'darwin') {
+    const devRec = path.join(pluginRoot, 'bin', RECORDER_NAME);
+    if (isExistingFile(devRec)) {
+      recPath = devRec;
+    }
+  }
+  return { binPath: devBin, recPath };
+}
+
+export function pruneOldCachedBinaries(cacheDir, keepFileNames, { unlinkImpl = fs.unlinkSync } = {}) {
+  const keep = keepFileNames instanceof Set ? keepFileNames : new Set([keepFileNames]);
   let entries;
   try {
-    entries = fs.readdirSync(binDir);
+    entries = fs.readdirSync(cacheDir);
   } catch {
     return;
   }
-  const versionedPattern = new RegExp(`^${BINARY_NAME}-v.+`);
+  const versionedPattern = new RegExp(`^(?:${BINARY_NAME}|${RECORDER_NAME})-v.+`);
   for (const name of entries) {
-    if (name === keepFileName) continue;
+    if (keep.has(name)) continue;
     if (!versionedPattern.test(name)) continue;
     try {
-      fs.unlinkSync(path.join(binDir, name));
-    } catch {
-      // Non-fatal cleanup error.
+      unlinkImpl(path.join(cacheDir, name));
+    } catch (err) {
+      if (err && IGNORABLE_PRUNE_CODES.has(err.code)) {
+        continue;
+      }
+      // Other unexpected cleanup failures are also non-fatal at startup.
     }
   }
 }
@@ -124,6 +175,7 @@ async function downloadVerifiedAsset({
   checksums,
   isWindows,
   fetchImpl = fetch,
+  renameImpl = fs.renameSync,
 }) {
   const expected = checksums.get(assetName);
   if (!expected) {
@@ -136,14 +188,32 @@ async function downloadVerifiedAsset({
     throw new Error(`SHA-256 mismatch for ${assetName}: expected ${expected}, got ${actual}`);
   }
 
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  const tmpPath = `${destPath}.tmp.${process.pid}`;
+  const destDir = path.dirname(destPath);
+  fs.mkdirSync(destDir, { recursive: true });
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpPath = path.join(destDir, `.${path.basename(destPath)}.tmp-${process.pid}-${rand}`);
+
   try {
     fs.writeFileSync(tmpPath, buf);
     if (!isWindows) {
       fs.chmodSync(tmpPath, 0o755);
     }
-    fs.renameSync(tmpPath, destPath);
+    try {
+      renameImpl(tmpPath, destPath);
+    } catch (renameErr) {
+      if (renameErr && RACE_RENAME_CODES.has(renameErr.code) && isExistingFile(destPath)) {
+        const existingHash = sha256Hex(fs.readFileSync(destPath));
+        if (existingHash === expected) {
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // Ignore cleanup error.
+          }
+          return;
+        }
+      }
+      throw renameErr;
+    }
   } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
@@ -156,8 +226,12 @@ async function downloadVerifiedAsset({
 
 export async function ensureBinary({
   pluginRoot,
+  cacheDir,
+  env = process.env,
+  argv = process.argv.slice(2),
   platform = process.platform,
   arch = process.arch,
+  homeDir = os.homedir(),
   fetchImpl = fetch,
   log = (msg) => process.stderr.write(`[ghostwriter] ${msg}\n`),
 }) {
@@ -169,56 +243,77 @@ export async function ensureBinary({
   }
 
   const platformInfo = mapPlatform(platform, arch);
-  const binDir = path.join(pluginRoot, 'bin');
 
-  const existing = resolveExistingBinary(binDir, version, platformInfo);
-  if (existing) {
-    return existing;
+  // 1. Local dev override (strictly read-only check under PLUGIN_ROOT/bin).
+  const devOverride = resolveDevOverride(pluginRoot, platformInfo);
+  if (devOverride) {
+    return devOverride;
   }
 
+  // 2. Resolve writable cache directory (PLUGIN_DATA/bin or OS user cache dir).
+  const resolvedCacheDir = cacheDir || resolveCacheDir({ env, argv, platform, homeDir });
+  const { goos, goarch, ext } = platformInfo;
+  const cachedFileName = `${BINARY_NAME}-v${version}-${goos}-${goarch}${ext}`;
+  const destPath = path.join(resolvedCacheDir, cachedFileName);
+  const recFileName = goos === 'darwin' ? `${RECORDER_NAME}-v${version}-darwin-${goarch}` : null;
+  const recDestPath = recFileName ? path.join(resolvedCacheDir, recFileName) : null;
+
+  const hasBin = isExistingFile(destPath);
+  const hasRec = !recDestPath || isExistingFile(recDestPath);
+
+  if (hasBin && hasRec) {
+    pruneOldCachedBinaries(resolvedCacheDir, new Set([cachedFileName, ...(recFileName ? [recFileName] : [])]));
+    return { binPath: destPath, recPath: recDestPath };
+  }
+
+  // 3. Download and SHA-256 verify missing binary (and optional macOS helper) into cacheDir.
   const { owner, repo } = parseGitHubRepo(manifest.repository);
   const baseUrl = `https://github.com/${owner}/${repo}/releases/download/v${version}`;
-  const assetName = `${BINARY_NAME}-${platformInfo.goos}-${platformInfo.goarch}${platformInfo.ext}`;
-  const cachedFileName = `${BINARY_NAME}-v${version}-${platformInfo.goos}-${platformInfo.goarch}${platformInfo.ext}`;
-  const destPath = path.join(binDir, cachedFileName);
+  const assetName = `${BINARY_NAME}-${goos}-${goarch}${ext}`;
 
-  log(`Downloading ${assetName} (v${version}) from GitHub Releases...`);
+  log(`Downloading ${assetName} (v${version}) into ${resolvedCacheDir}...`);
   const checksumsBuf = await fetchBuffer(`${baseUrl}/checksums.txt`, fetchImpl);
   const checksums = parseChecksums(checksumsBuf.toString('utf8'));
 
-  await downloadVerifiedAsset({
-    baseUrl,
-    assetName,
-    destPath,
-    checksums,
-    isWindows: platformInfo.goos === 'windows',
-    fetchImpl,
-  });
+  if (!hasBin) {
+    await downloadVerifiedAsset({
+      baseUrl,
+      assetName,
+      destPath,
+      checksums,
+      isWindows: goos === 'windows',
+      fetchImpl,
+    });
+  }
 
-  pruneOldCachedBinaries(binDir, cachedFileName);
-
-  // On macOS, also bootstrap the native AVFoundation mic helper if available in checksums.txt.
-  if (platformInfo.goos === 'darwin') {
-    const recAsset = `${RECORDER_NAME}-darwin-${platformInfo.goarch}`;
-    const recDest = path.join(binDir, RECORDER_NAME);
-    if (!fs.existsSync(recDest) && checksums.has(recAsset)) {
+  let resolvedRecPath = recDestPath && isExistingFile(recDestPath) ? recDestPath : null;
+  if (goos === 'darwin' && recDestPath && !resolvedRecPath) {
+    const recAsset = `${RECORDER_NAME}-darwin-${goarch}`;
+    if (checksums.has(recAsset)) {
       try {
         await downloadVerifiedAsset({
           baseUrl,
           assetName: recAsset,
-          destPath: recDest,
+          destPath: recDestPath,
           checksums,
           isWindows: false,
           fetchImpl,
         });
+        resolvedRecPath = recDestPath;
       } catch (err) {
         log(`Optional macOS recorder helper skipped: ${err.message}`);
       }
     }
   }
 
-  log(`Verified and installed ${cachedFileName}.`);
-  return destPath;
+  const keepNames = new Set([cachedFileName]);
+  if (recFileName && resolvedRecPath) {
+    keepNames.add(recFileName);
+  }
+  pruneOldCachedBinaries(resolvedCacheDir, keepNames);
+
+  log(`Verified and cached ${cachedFileName} in ${resolvedCacheDir}.`);
+  return { binPath: destPath, recPath: resolvedRecPath };
 }
 
 function isDirectEntrypoint() {
@@ -233,8 +328,12 @@ function isDirectEntrypoint() {
 async function main() {
   const scriptPath = fs.realpathSync(fileURLToPath(import.meta.url));
   const pluginRoot = path.dirname(path.dirname(scriptPath));
-  const binPath = await ensureBinary({ pluginRoot });
-  const child = spawn(binPath, process.argv.slice(2), { stdio: 'inherit' });
+  const { binPath, recPath } = await ensureBinary({ pluginRoot });
+  const childEnv = { ...process.env };
+  if (recPath) {
+    childEnv.GHOSTWRITER_REC_PATH = recPath;
+  }
+  const child = spawn(binPath, process.argv.slice(2), { stdio: 'inherit', env: childEnv });
   child.on('error', (err) => {
     process.stderr.write(`[ghostwriter] Failed to launch ${binPath}: ${err.message}\n`);
     process.exit(1);

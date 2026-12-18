@@ -2,6 +2,13 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.1.3] - 2026-12-18
+
+### Fixed
+- **Read-only `${PLUGIN_ROOT}` compliance**: Moved runtime binary and macOS `ghostwriter-rec` caching out of `${PLUGIN_ROOT}/bin/` into `${PLUGIN_DATA}/bin/` (with OS user cache directory fallback when `PLUGIN_DATA` is unset), using unique temp files, race-safe atomic renames, and `ENOENT`/`EBUSY`/`EPERM`-tolerant pruning.
+- **Standalone data directory default**: Updated `story.NewStore("")` to default to `$PLUGIN_DATA` or `os.UserConfigDir()/ghostwriter` instead of writing under `~/.gemini/config/plugins/ghostwriter/data`.
+- **Versioned macOS helper discovery**: `recorder.Manager` now checks `GHOSTWRITER_REC_PATH` (passed by `bin/launch.mjs`) before sibling `ghostwriter-rec` and `PATH`.
+
 ## [0.1.2] - 2026-12-17
 
 ### Added

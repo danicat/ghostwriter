@@ -49,7 +49,7 @@ import {
 } from './canvas';
 import { brandLogoSVG, icons } from './icons';
 
-const app = new App({ name: 'Ghostwriter', version: '0.1.2' }, {});
+const app = new App({ name: 'Ghostwriter', version: '0.1.3' }, {});
 
 let story: Story = {
   version: 1,

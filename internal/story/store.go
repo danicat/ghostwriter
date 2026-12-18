@@ -47,12 +47,16 @@ type Store struct {
 
 // NewStore creates a Store backed by dataDir (typically ${PLUGIN_DATA}).
 func NewStore(dataDir string) (*Store, error) {
-	if strings.TrimSpace(dataDir) == "" {
-		home, err := os.UserHomeDir()
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	}
+	if dataDir == "" {
+		cfgDir, err := os.UserConfigDir()
 		if err != nil {
-			return nil, fmt.Errorf("resolve home directory: %w", err)
+			return nil, fmt.Errorf("resolve user config directory: %w", err)
 		}
-		dataDir = filepath.Join(home, ".gemini", "config", "plugins", "ghostwriter", "data")
+		dataDir = filepath.Join(cfgDir, "ghostwriter")
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create plugin data directory: %w", err)

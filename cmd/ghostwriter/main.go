@@ -29,7 +29,7 @@ import (
 )
 
 func main() {
-	dataDir := flag.String("data_dir", "", "Persistent plugin data directory (defaults to ~/.gemini/config/plugins/ghostwriter/data)")
+	dataDir := flag.String("data_dir", "", "Persistent plugin data directory (defaults to $PLUGIN_DATA or OS user config dir)")
 	flag.Parse()
 
 	st, err := story.NewStore(*dataDir)

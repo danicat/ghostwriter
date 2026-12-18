@@ -17,7 +17,7 @@
 agy plugin install https://github.com/danicat/ghostwriter
 ```
 
-No Go toolchain or manual binary download is required. On first launch, Ghostwriter automatically downloads and SHA-256-verifies the matching release binary for your OS and architecture (including the native macOS microphone helper).
+No Go toolchain or manual binary download is required. On first launch, Ghostwriter automatically downloads and SHA-256-verifies the matching release binary (and native macOS microphone helper) into `${PLUGIN_DATA}/bin/`, keeping `${PLUGIN_ROOT}` strictly read-only.
 
 ## Build from source (local dev)
 
