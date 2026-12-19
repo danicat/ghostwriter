@@ -22,7 +22,6 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import {
   BootstrapPayload,
-  CheckpointMeta,
   DirEntry,
   EdgeStyle,
   Preferences,
@@ -49,7 +48,7 @@ import {
 } from './canvas';
 import { brandLogoSVG, icons } from './icons';
 
-const app = new App({ name: 'Ghostwriter', version: '0.1.3' }, {});
+const app = new App({ name: 'Ghostwriter', version: '0.2.0' }, {});
 
 let story: Story = {
   version: 1,
@@ -96,15 +95,7 @@ const MAX_UNDO = 60;
 let undoStack: Story[] = [];
 let redoStack: Story[] = [];
 
-// Google-Docs-style History / Checkpoints & Replay state
-let checkpoints: CheckpointMeta[] = [];
-const checkpointCache = new Map<string, Story>();
-let historyPreviewId: string | null = null;
-let historyPreviewStory: Story | null = null;
-let replayPlaying = false;
-let replayTimer: number | null = null;
-
-type DrawerKind = 'none' | 'stories' | 'picker' | 'inspector' | 'materialise' | 'url' | 'cluster' | 'research' | 'illustrate' | 'task' | 'skills' | 'history';
+type DrawerKind = 'none' | 'stories' | 'picker' | 'inspector' | 'materialise' | 'url' | 'cluster' | 'research' | 'illustrate' | 'task' | 'skills';
 type PickerFilter = 'all' | 'image' | 'video';
 
 let activeDrawer: DrawerKind = 'none';
@@ -125,7 +116,26 @@ let recTimerHandle: number | null = null;
 let recSeconds = 0;
 let recordingNodeId: string | null = null;
 
+const MAX_PREVIEW_CACHE = 16;
 const previewCache = new Map<string, string>();
+
+function getPreviewCache(key: string): string | undefined {
+  const val = previewCache.get(key);
+  if (val !== undefined) {
+    previewCache.delete(key);
+    previewCache.set(key, val);
+  }
+  return val;
+}
+
+function setPreviewCache(key: string, dataUri: string): void {
+  previewCache.delete(key);
+  previewCache.set(key, dataUri);
+  while (previewCache.size > MAX_PREVIEW_CACHE) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+}
 let materialiseFormat = 'short_story';
 let materialiseCustom = '';
 let materialiseInstructions = '';
@@ -175,7 +185,7 @@ function showStatus(msg: string, duration = 2600): void {
 function updateStatusBanner(): void {
   const el = document.getElementById('status-banner');
   if (!el) return;
-  const hasModePill = connectMode || branchMode || Boolean(historyPreviewStory);
+  const hasModePill = connectMode || branchMode;
   if (statusMsg && !hasModePill) {
     el.textContent = statusMsg;
     el.style.display = 'block';
@@ -194,7 +204,7 @@ async function callTool<T = any>(name: string, args: Record<string, any> = {}): 
 }
 
 let saveDebounce: number | null = null;
-function persistStory(immediate = false, opts?: { replace?: boolean; historyLabel?: string }): void {
+function persistStory(immediate = false, opts?: { replace?: boolean }): void {
   if (!story.folderPath) return;
   const run = async () => {
     saveDebounce = null;
@@ -212,7 +222,6 @@ function persistStory(immediate = false, opts?: { replace?: boolean; historyLabe
         story,
         baseRevision: story.revision || 0,
         replace: Boolean(opts?.replace),
-        historyLabel: opts?.historyLabel || '',
         deletedNodeIds: delNodes,
         deletedEdgeIds: delEdges,
         deletedTimelineIds: delTimelines,
@@ -227,16 +236,12 @@ function persistStory(immediate = false, opts?: { replace?: boolean; historyLabe
         } else {
           if (res.story.folderPath && res.story.folderPath !== story.folderPath) {
             previewCache.clear();
-            checkpointCache.clear();
             story.folderPath = res.story.folderPath;
             story.slug = res.story.slug;
           }
           story.revision = res.story.revision;
           story.updatedAt = res.story.updatedAt;
         }
-      }
-      if (activeDrawer === 'history') {
-        void loadHistoryList(false);
       }
     } catch (err: any) {
       showStatus(`Save error: ${err.message}`, 4000);
@@ -253,25 +258,25 @@ function persistStory(immediate = false, opts?: { replace?: boolean; historyLabe
 }
 
 function performUndo(): void {
-  if (historyPreviewStory || undoStack.length === 0) return;
+  if (undoStack.length === 0) return;
   const prev = undoStack.pop()!;
   redoStack.push(cloneStory(story));
   story = prev;
   if (!story.skills) story.skills = [];
   clearStaleSelection();
-  persistStory(true, { replace: true, historyLabel: 'Undo' });
+  persistStory(true, { replace: true });
   renderAll();
   showStatus('Undid last change.');
 }
 
 function performRedo(): void {
-  if (historyPreviewStory || redoStack.length === 0) return;
+  if (redoStack.length === 0) return;
   const next = redoStack.pop()!;
   undoStack.push(cloneStory(story));
   story = next;
   if (!story.skills) story.skills = [];
   clearStaleSelection();
-  persistStory(true, { replace: true, historyLabel: 'Redo' });
+  persistStory(true, { replace: true });
   renderAll();
   showStatus('Redid change.');
 }
@@ -293,85 +298,12 @@ function exitInteractiveModes(): void {
   branchPreview = null;
 }
 
-function stopReplay(): void {
-  replayPlaying = false;
-  if (replayTimer) {
-    window.clearInterval(replayTimer);
-    replayTimer = null;
-  }
-}
-
-function exitHistoryPreview(): void {
-  stopReplay();
-  historyPreviewId = null;
-  historyPreviewStory = null;
-  renderAll();
-}
-
 function activeDisplayStory(): Story {
-  if (historyPreviewStory) return historyPreviewStory;
   return story;
 }
 
-async function loadHistoryList(rerender = true): Promise<void> {
-  if (!story.folderPath) return;
-  try {
-    const res = await callTool<{ checkpoints: CheckpointMeta[] }>('app_list_history', { storyDir: story.folderPath });
-    checkpoints = res.checkpoints || [];
-    if (rerender && activeDrawer === 'history') renderDrawer();
-  } catch (err: any) {
-    showStatus(`History load failed: ${err.message}`, 4000);
-  }
-}
-
-async function previewCheckpoint(checkpointId: string): Promise<void> {
-  if (!story.folderPath) return;
-  exitInteractiveModes();
-  let snap = checkpointCache.get(checkpointId);
-  if (!snap) {
-    try {
-      const res = await callTool<{ story: Story }>('app_get_checkpoint', {
-        storyDir: story.folderPath,
-        checkpointId,
-      });
-      snap = res.story;
-      checkpointCache.set(checkpointId, snap);
-    } catch (err: any) {
-      showStatus(`Failed to load checkpoint: ${err.message}`, 4000);
-      return;
-    }
-  }
-  historyPreviewId = checkpointId;
-  historyPreviewStory = snap;
-  renderAll();
-}
-
-async function restoreCheckpoint(checkpointId: string): Promise<void> {
-  if (!story.folderPath) return;
-  stopReplay();
-  pushUndo();
-  try {
-    const res = await callTool<{ story: Story; checkpoints?: CheckpointMeta[] }>('app_restore_checkpoint', {
-      storyDir: story.folderPath,
-      checkpointId,
-    });
-    if (res.story) {
-      story = res.story;
-      if (!story.skills) story.skills = [];
-    }
-    if (res.checkpoints) checkpoints = res.checkpoints;
-    historyPreviewId = null;
-    historyPreviewStory = null;
-    clearStaleSelection();
-    renderAll();
-    showStatus('Rewound story to checkpoint.');
-  } catch (err: any) {
-    showStatus(`Restore failed: ${err.message}`, 4500);
-  }
-}
-
 async function syncFromDisk(manual = false): Promise<void> {
-  if (!connected || !story.folderPath || saveInFlight || saveDebounce || syncInFlight || historyPreviewStory || draftNewNodeId) return;
+  if (!connected || !story.folderPath || saveInFlight || saveDebounce || syncInFlight || draftNewNodeId) return;
   const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
   if (!manual && (activeTag === 'INPUT' || activeTag === 'TEXTAREA')) return;
   syncInFlight = true;
@@ -381,13 +313,12 @@ async function syncFromDisk(manual = false): Promise<void> {
       revision: story.revision || 0,
       updatedAt: story.updatedAt || '',
     });
-    if (draftNewNodeId || saveInFlight || saveDebounce || historyPreviewStory) return;
+    if (draftNewNodeId || saveInFlight || saveDebounce) return;
     if (res?.changed && res.story) {
       story = res.story;
       if (!story.skills) story.skills = [];
       clearStaleSelection();
       renderAll();
-      if (activeDrawer === 'history') void loadHistoryList(true);
       showStatus('Canvas refreshed with latest updates.', 1800);
     } else if (manual) {
       showStatus('Canvas is up to date.', 1400);
@@ -403,18 +334,15 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   const prevDir = story.folderPath;
   const sameStory = Boolean(hasLoadedStory && payload.story && payload.story.folderPath && payload.story.folderPath === prevDir);
   if (payload.story) {
-    stopConnectBindPoll();
+    connectAbortSeq++;
+    connectInFlight = false;
     needsWorkspace = false;
     story = payload.story;
     if (!story.skills) story.skills = [];
     if (!sameStory) {
       previewCache.clear();
-      checkpointCache.clear();
       undoStack = [];
       redoStack = [];
-      historyPreviewId = null;
-      historyPreviewStory = null;
-      stopReplay();
     }
   } else if (payload.needsWorkspace) {
     needsWorkspace = true;
@@ -500,7 +428,7 @@ function getCanvasState(): CanvasState {
     connectStyle,
     connectFromId,
     branchMode,
-    readOnly: Boolean(historyPreviewStory),
+    readOnly: false,
     snapToTimeline: preferences.snapToTimeline,
     pointerWorld,
     hoverNodeId,
@@ -517,7 +445,6 @@ function syncViewportModeClasses(): void {
   vp.classList.toggle('mode-connect-source', connectMode && !connectFromId);
   vp.classList.toggle('mode-connect-target', connectMode && Boolean(connectFromId));
   vp.classList.toggle('mode-branch', branchMode);
-  vp.classList.toggle('mode-preview', Boolean(historyPreviewStory));
 }
 
 function renderCanvasOnly(): void {
@@ -671,15 +598,6 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function formatTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  } catch {
-    return iso;
-  }
-}
-
 function storySkills(): string[] {
   if (!story.skills) story.skills = [];
   return story.skills;
@@ -760,7 +678,7 @@ function commitDraftNewNode(silent = false): void {
   story.nodes.splice(idx, 1);
   pushUndo();
   story.nodes.splice(idx, 0, node);
-  persistStory(true, { historyLabel: `Added note: ${node.title}` });
+  persistStory(true);
   if (!silent) showStatus(`Saved note "${node.title}".`, 1800);
 }
 
@@ -777,7 +695,6 @@ function resolveDraftNewNode(rerender = false): void {
 }
 
 function startNewNoteDraft(opts?: { x?: number; y?: number }): void {
-  if (historyPreviewStory) exitHistoryPreview();
   resolveDraftNewNode(false);
 
   let x: number;
@@ -845,7 +762,6 @@ function startNewNoteDraft(opts?: { x?: number; y?: number }): void {
 
 function addNodeToCanvas(partial: Partial<StoryNode>, openInspector = false): StoryNode {
   resolveDraftNewNode(false);
-  if (historyPreviewStory) exitHistoryPreview();
   pushUndo();
   const t = Math.min(92, Math.max(8, (story.nodes.length + 1) * 14));
   const dir = story.nodes.length % 2 === 0 ? -1 : 1;
@@ -874,7 +790,7 @@ function addNodeToCanvas(partial: Partial<StoryNode>, openInspector = false): St
   selectedTimelineId = null;
   selectedClusterId = null;
   activeDrawer = openInspector ? 'inspector' : 'none';
-  persistStory(true, { historyLabel: `Added ${node.kind}: ${node.title}` });
+  persistStory(true);
   renderAll();
   return node;
 }
@@ -955,7 +871,7 @@ async function toggleRecordingForNode(targetNodeId?: string): Promise<void> {
         existing.sizeBytes = r.sizeBytes;
         existing.durationSec = r.durationSec || recSeconds;
         selectedNodeId = existing.id;
-        persistStory(true, { historyLabel: `Recorded voice note: ${existing.title}` });
+        persistStory(true);
         void loadPreviewForRelPath(r.relPath, r.mimeType);
       } else {
         addNodeToCanvas({
@@ -1101,44 +1017,75 @@ async function dispatchAgentMessage(envelope: string, successStatus: string): Pr
   }
 }
 
-let connectBindTimer: number | null = null;
-function stopConnectBindPoll(): void {
-  if (connectBindTimer) {
-    window.clearInterval(connectBindTimer);
-    connectBindTimer = null;
+let connectInFlight = false;
+let connectAbortSeq = 0;
+
+function generateBindToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
   }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  throw new Error('Cryptographic random generator is unavailable');
 }
 
 async function triggerConnectWorkspace(): Promise<void> {
-  stopConnectBindPoll();
-  const bindToken = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
-    ? crypto.randomUUID()
-    : genId('bind');
+  if (connectInFlight) return;
+  let bindToken: string;
+  try {
+    bindToken = generateBindToken();
+  } catch (err: any) {
+    showStatus(`Could not connect workspace: ${err?.message || String(err)}.`, 6500);
+    return;
+  }
+
+  connectInFlight = true;
+  const mySeq = ++connectAbortSeq;
+  renderAll();
+
   const envelope = [
     '[Ghostwriter · Connect Workspace]',
     `Open this conversation's active workspace in Ghostwriter by calling open_ghostwriter with the active workspace path and bind_token "${bindToken}".`,
   ].join('\n');
   const sent = await dispatchAgentMessage(envelope, 'Connecting active workspace…');
-  if (!sent) return;
-
-  let attempts = 0;
-  connectBindTimer = window.setInterval(async () => {
-    attempts += 1;
-    if (!needsWorkspace || attempts > 45) {
-      stopConnectBindPoll();
-      return;
+  if (!sent) {
+    if (mySeq === connectAbortSeq) {
+      connectInFlight = false;
+      renderAll();
     }
+    return;
+  }
+
+  for (let burst = 0; burst < 4; burst++) {
+    if (mySeq !== connectAbortSeq || !needsWorkspace) return;
     try {
-      const res = await callTool<BootstrapPayload & { bound?: boolean }>('app_claim_workspace_bind', { bind_token: bindToken });
+      const res = await callTool<BootstrapPayload & { bound?: boolean }>('app_claim_workspace_bind', {
+        bind_token: bindToken,
+        wait_ms: 12000,
+      });
+      if (mySeq !== connectAbortSeq || !needsWorkspace) return;
       if (res?.bound && res.story) {
-        stopConnectBindPoll();
+        connectInFlight = false;
         applyBootstrap(res);
         showStatus(`Connected to ${workspaceInfo.label}.`);
+        return;
       }
-    } catch {
-      // Retry until timeout or ontoolresult binds the pane.
+    } catch (err: any) {
+      if (mySeq !== connectAbortSeq || !needsWorkspace) return;
+      connectInFlight = false;
+      renderAll();
+      showStatus(`Could not connect workspace: ${err?.message || String(err)}. Click Connect Workspace to retry or open the tool card in chat.`, 6500);
+      return;
     }
-  }, 650);
+  }
+
+  if (mySeq !== connectAbortSeq || !needsWorkspace) return;
+  connectInFlight = false;
+  renderAll();
+  showStatus('Workspace connection timed out. Click Connect Workspace to retry or open the tool card in chat.', 6500);
 }
 
 async function triggerResearchForNode(node: StoryNode): Promise<void> {
@@ -1255,9 +1202,17 @@ async function handleDockAttach(): Promise<void> {
 
 async function handleDockClear(): Promise<void> {
   if (!hostCanContext) return;
-  await app.updateModelContext({ content: [] });
-  attachedSummary = '';
-  renderZone4();
+  try {
+    const res = await app.updateModelContext({ content: [] }) as { isError?: boolean } | undefined;
+    if (res?.isError) {
+      showStatus('Clear failed: no active conversation found for this window.', 5000);
+      return;
+    }
+    attachedSummary = '';
+    renderZone4();
+  } catch (err: any) {
+    showStatus(`Clear failed: ${err?.message || 'unable to clear context'}`, 5000);
+  }
 }
 
 async function handleDockSend(): Promise<void> {
@@ -1382,7 +1337,7 @@ async function triggerHeroForTimeline(tl: Timeline): Promise<void> {
 async function loadPreviewForRelPath(relPath: string, mimeType?: string): Promise<void> {
   if (!relPath || !story.folderPath) return;
   const key = `${story.folderPath}:${relPath}`;
-  if (previewCache.has(key)) return;
+  if (getPreviewCache(key) !== undefined) return;
   try {
     const res = await callTool<{ dataUri: string }>('app_read_asset_preview', {
       storyDir: story.folderPath,
@@ -1390,7 +1345,7 @@ async function loadPreviewForRelPath(relPath: string, mimeType?: string): Promis
       mimeType: mimeType || '',
     });
     if (res.dataUri) {
-      previewCache.set(key, res.dataUri);
+      setPreviewCache(key, res.dataUri);
       if (activeDrawer === 'inspector') renderDrawer();
     }
   } catch {
@@ -1519,144 +1474,6 @@ function renderDrawer(): void {
   if (!host) return;
   if (activeDrawer === 'none') {
     host.innerHTML = '';
-    return;
-  }
-
-  if (activeDrawer === 'history') {
-    const chrono = [...checkpoints].reverse(); // oldest -> newest for replay scrubber
-    const curReplayIdx = historyPreviewId
-      ? Math.max(0, chrono.findIndex((c) => c.id === historyPreviewId))
-      : Math.max(0, chrono.length - 1);
-
-    host.innerHTML = `
-      <div class="inline-drawer drawer-right">
-        <div class="drawer-header">
-          <span>Version History &amp; Replay</span>
-          <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
-        </div>
-        <div class="drawer-body">
-          <div class="field">
-            <label>Save Named Checkpoint</label>
-            <div class="row">
-              <input id="cp-label-input" type="text" placeholder="e.g. Before restructuring Act II"/>
-              <button class="btn-primary" id="btn-save-cp" title="Pin checkpoint">${icons.bookmark(14)}</button>
-            </div>
-          </div>
-          ${chrono.length > 1 ? `
-            <div class="field">
-              <label>Time-Lapse Replay (${curReplayIdx + 1} / ${chrono.length})</label>
-              <div class="history-controls">
-                <button class="icon-btn ${replayPlaying ? 'active' : ''}" id="btn-replay-toggle" title="${replayPlaying ? 'Pause replay' : 'Play history replay'}">
-                  ${replayPlaying ? icons.pause(14) : icons.play(14)}
-                </button>
-                <input id="replay-scrubber" type="range" min="0" max="${chrono.length - 1}" value="${curReplayIdx}"/>
-              </div>
-            </div>
-          ` : ''}
-          <div class="section-divider"></div>
-          <div class="field">
-            <label>Checkpoints (${checkpoints.length}) — click to preview</label>
-            <div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto">
-              ${checkpoints.map((cp) => {
-                const isPreview = cp.id === historyPreviewId;
-                const badgeClass = cp.kind === 'manual' ? 'manual' : cp.kind === 'restore' ? 'restore' : cp.actor === 'agent' ? 'agent' : '';
-                const badgeLabel = cp.kind === 'manual' ? 'Pinned' : cp.kind === 'restore' ? 'Restored' : cp.actor === 'agent' ? 'Agent' : 'Auto';
-                return `
-                  <div class="list-item ${isPreview ? 'active' : ''}" data-cp-id="${escapeHtml(cp.id)}" style="flex-direction:column;align-items:stretch;gap:4px">
-                    <div class="row-between">
-                      <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(cp.label)}</strong>
-                      <span class="cp-badge ${badgeClass}">${badgeLabel}</span>
-                    </div>
-                    <div class="row-between" style="font-size:10.5px;color:var(--ui-text-muted)">
-                      <span>${formatTime(cp.timestamp)} · rev ${cp.revision}</span>
-                      <span>${cp.nodeCount}n · ${cp.edgeCount}e · ${cp.timelineCount}t</span>
-                    </div>
-                    ${isPreview ? `
-                      <div class="row" style="margin-top:2px">
-                        <button class="btn-primary" data-restore-cp="${escapeHtml(cp.id)}" style="flex:1;padding:4px 8px;font-size:11px">Restore This Version</button>
-                        <button class="btn-secondary" id="btn-exit-cp" style="padding:4px 8px;font-size:11px">Exit</button>
-                      </div>
-                    ` : ''}
-                  </div>
-                `;
-              }).join('') || '<div style="font-size:12px;color:var(--ui-text-muted)">No checkpoints yet.</div>'}
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.getElementById('drawer-close')?.addEventListener('click', () => {
-      exitHistoryPreview();
-      activeDrawer = 'none';
-      renderAll();
-    });
-    const saveCp = async () => {
-      const inp = document.getElementById('cp-label-input') as HTMLInputElement;
-      const label = inp.value.trim();
-      try {
-        const res = await callTool<{ checkpoints: CheckpointMeta[] }>('app_create_checkpoint', {
-          storyDir: story.folderPath,
-          label,
-        });
-        checkpoints = res.checkpoints || checkpoints;
-        inp.value = '';
-        renderDrawer();
-        showStatus('Saved named checkpoint.');
-      } catch (err: any) {
-        showStatus(`Checkpoint failed: ${err.message}`, 4000);
-      }
-    };
-    document.getElementById('btn-save-cp')?.addEventListener('click', () => void saveCp());
-    document.getElementById('cp-label-input')?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        void saveCp();
-      }
-    });
-    document.getElementById('replay-scrubber')?.addEventListener('input', (e) => {
-      stopReplay();
-      const idx = Number((e.target as HTMLInputElement).value);
-      const target = chrono[idx];
-      if (target) void previewCheckpoint(target.id);
-    });
-    document.getElementById('btn-replay-toggle')?.addEventListener('click', () => {
-      if (replayPlaying) {
-        stopReplay();
-        renderDrawer();
-        return;
-      }
-      if (chrono.length < 2) return;
-      replayPlaying = true;
-      let idx = historyPreviewId ? chrono.findIndex((c) => c.id === historyPreviewId) : 0;
-      if (idx < 0 || idx >= chrono.length - 1) idx = 0;
-      void previewCheckpoint(chrono[idx].id);
-      replayTimer = window.setInterval(() => {
-        idx += 1;
-        if (idx >= chrono.length) {
-          stopReplay();
-          renderDrawer();
-          return;
-        }
-        void previewCheckpoint(chrono[idx].id);
-      }, 850);
-      renderDrawer();
-    });
-    host.querySelectorAll('[data-cp-id]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button')) return;
-        stopReplay();
-        const id = (el as HTMLElement).dataset.cpId!;
-        void previewCheckpoint(id);
-      });
-    });
-    host.querySelectorAll('[data-restore-cp]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const id = (el as HTMLElement).dataset.restoreCp!;
-        void restoreCheckpoint(id);
-      });
-    });
-    document.getElementById('btn-exit-cp')?.addEventListener('click', () => exitHistoryPreview());
     return;
   }
 
@@ -2018,12 +1835,10 @@ function renderDrawer(): void {
         const res = await callTool<{ story?: Story }>('app_save_story', {
           story,
           baseRevision: story.revision || 0,
-          historyLabel: `Renamed story to "${next}"`,
         });
         if (res?.story) {
           if (res.story.folderPath && res.story.folderPath !== story.folderPath) {
             previewCache.clear();
-            checkpointCache.clear();
           }
           story = res.story;
           if (!story.skills) story.skills = [];
@@ -2157,7 +1972,7 @@ function renderDrawer(): void {
               tl.heroMimeType = res.mimeType;
               selectedTimelineId = tl.id;
               activeDrawer = 'inspector';
-              persistStory(true, { historyLabel: `Attached hero image to ${tl.title}` });
+              persistStory(true);
               renderAll();
               showStatus(`Attached hero image: ${res.title}`);
             }
@@ -2178,7 +1993,7 @@ function renderDrawer(): void {
               node.sizeBytes = res.sizeBytes;
               selectedNodeId = node.id;
               activeDrawer = 'inspector';
-              persistStory(true, { historyLabel: `Attached image to ${node.title}` });
+              persistStory(true);
               renderAll();
               showStatus(`Attached ${res.title}.`);
             }
@@ -2288,7 +2103,7 @@ function renderDrawer(): void {
         const n = story.nodes.find((x) => x.id === selectedNodeId);
         if (n) n.clusterId = cl.id;
       }
-      persistStory(true, { historyLabel: `Created cluster: ${title}` });
+      persistStory(true);
       activeDrawer = selectedNodeId ? 'inspector' : 'none';
       renderAll();
       showStatus(`Created cluster "${title}".`);
@@ -2302,7 +2117,7 @@ function renderDrawer(): void {
       const node = story.nodes.find((n) => n.id === selectedNodeId);
       if (!node) { activeDrawer = 'none'; host.innerHTML = ''; return; }
       void loadPreviewForNode(node);
-      const previewUri = node.assetRelPath ? previewCache.get(`${story.folderPath}:${node.assetRelPath}`) : undefined;
+      const previewUri = node.assetRelPath ? getPreviewCache(`${story.folderPath}:${node.assetRelPath}`) : undefined;
       const isUnreviewed = Boolean(node.tags?.includes('unreviewed'));
       const isDraftNew = node.id === draftNewNodeId;
 
@@ -2459,7 +2274,7 @@ function renderDrawer(): void {
       document.getElementById('ins-approve')?.addEventListener('click', () => {
         pushUndo();
         node.tags = (node.tags || []).filter((t) => t !== 'unreviewed');
-        persistStory(true, { historyLabel: `Approved finding: ${node.title}` });
+        persistStory(true);
         renderAll();
         showStatus('Marked finding as reviewed.');
       });
@@ -2471,7 +2286,7 @@ function renderDrawer(): void {
         story.edges = story.edges.filter((e) => e.sourceId !== node.id && e.targetId !== node.id);
         selectedNodeId = null;
         activeDrawer = 'none';
-        persistStory(true, { historyLabel: `Deleted node: ${node.title}` });
+        persistStory(true);
         renderAll();
       };
       document.getElementById('ins-discard')?.addEventListener('click', deleteNode);
@@ -2484,7 +2299,7 @@ function renderDrawer(): void {
         node.tags = isDone
           ? (node.tags || []).filter((t) => t !== 'task-done')
           : [...(node.tags || []), 'task-done'];
-        persistStory(true, { historyLabel: isDone ? `Reopened task: ${node.title}` : `Completed task: ${node.title}` });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('ins-run-illustrate')?.addEventListener('click', () => void triggerIllustrateForNode(node));
@@ -2555,7 +2370,7 @@ function renderDrawer(): void {
         pushUndo();
         node.citation = checked;
         renderCanvasOnly();
-        persistStory(true, { historyLabel: `${checked ? 'Marked' : 'Unmarked'} citation on ${node.title}` });
+        persistStory(true);
       });
       document.getElementById('ins-copyedit-only')?.addEventListener('change', (e) => {
         const checked = (e.target as HTMLInputElement).checked;
@@ -2568,7 +2383,7 @@ function renderDrawer(): void {
         pushUndo();
         node.copyeditOnly = checked;
         renderCanvasOnly();
-        persistStory(true, { historyLabel: `${checked ? 'Enabled' : 'Disabled'} copyedit-only on ${node.title}` });
+        persistStory(true);
       });
       document.getElementById('ins-timeline')?.addEventListener('change', (e) => {
         if (isDraftNew) {
@@ -2684,7 +2499,7 @@ function renderDrawer(): void {
           const avgX = members.length > 0 ? members.reduce((acc, n) => acc + n.x, 0) / members.length : SPINE_X0 + sw / 2;
           cl.timelineT = Math.max(0, Math.min(100, ((avgX - SPINE_X0) / sw) * 100));
         }
-        persistStory(true, { historyLabel: cl.timelineId ? `Anchored cluster ${cl.title} to timeline` : `Detached cluster ${cl.title}` });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('cl-edit-t')?.addEventListener('input', (e) => {
@@ -2709,7 +2524,7 @@ function renderDrawer(): void {
         story.edges = story.edges.filter((e) => e.sourceId !== cl.id && e.targetId !== cl.id);
         selectedClusterId = null;
         activeDrawer = 'none';
-        persistStory(true, { historyLabel: `Deleted cluster: ${cl.title}` });
+        persistStory(true);
         renderAll();
       });
       return;
@@ -2756,25 +2571,25 @@ function renderDrawer(): void {
       document.getElementById('edge-style-solid')?.addEventListener('click', () => {
         pushUndo();
         edge.style = 'solid';
-        persistStory(true, { historyLabel: 'Changed edge to solid link' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('edge-style-arc')?.addEventListener('click', () => {
         pushUndo();
         edge.style = 'arc';
-        persistStory(true, { historyLabel: 'Changed edge to narrative arc' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('edge-dir-one')?.addEventListener('click', () => {
         pushUndo();
         edge.direction = 'directed';
-        persistStory(true, { historyLabel: 'Changed edge to directed' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('edge-dir-both')?.addEventListener('click', () => {
         pushUndo();
         edge.direction = 'bidirectional';
-        persistStory(true, { historyLabel: 'Changed edge to bidirectional' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('edge-delete')?.addEventListener('click', () => {
@@ -2783,7 +2598,7 @@ function renderDrawer(): void {
         story.edges = story.edges.filter((e) => e.id !== edge.id);
         selectedEdgeId = null;
         activeDrawer = 'none';
-        persistStory(true, { historyLabel: 'Deleted connection' });
+        persistStory(true);
         renderAll();
       });
       return;
@@ -2798,7 +2613,7 @@ function renderDrawer(): void {
       const coverAspect = tl.heroAspect?.trim() || defaults.aspect;
       const coverAspects = ['16:9', '2:3', '3:4', '1:1', '4:3'];
       if (tl.heroRelPath) void loadPreviewForRelPath(tl.heroRelPath, tl.heroMimeType);
-      const heroPreview = tl.heroRelPath ? previewCache.get(`${story.folderPath}:${tl.heroRelPath}`) : undefined;
+      const heroPreview = tl.heroRelPath ? getPreviewCache(`${story.folderPath}:${tl.heroRelPath}`) : undefined;
 
       host.innerHTML = `
         <div class="inline-drawer drawer-right">
@@ -2873,13 +2688,13 @@ function renderDrawer(): void {
       document.getElementById('tl-extend')?.addEventListener('click', () => {
         pushUndo();
         resizeStorySpine(story, spineWidth(story) + 360);
-        persistStory(true, { historyLabel: 'Extended Sacred Timeline' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('tl-shorten')?.addEventListener('click', () => {
         pushUndo();
         resizeStorySpine(story, spineWidth(story) - 360);
-        persistStory(true, { historyLabel: 'Shortened Sacred Timeline' });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('tl-length')?.addEventListener('input', (e) => {
@@ -2906,7 +2721,7 @@ function renderDrawer(): void {
         tl.heroRelPath = '';
         tl.heroAbsPath = '';
         tl.heroMimeType = '';
-        persistStory(true, { historyLabel: `Cleared hero image on ${tl.title}` });
+        persistStory(true);
         renderAll();
       });
       document.getElementById('tl-fork')?.addEventListener('input', (e) => {
@@ -2932,7 +2747,7 @@ function renderDrawer(): void {
         story.nodes.forEach((n) => { if (n.timelineId === tl.id) n.timelineId = ''; });
         selectedTimelineId = null;
         activeDrawer = 'none';
-        persistStory(true, { historyLabel: `Deleted branch: ${tl.title}` });
+        persistStory(true);
         renderAll();
       });
     }
@@ -3006,7 +2821,7 @@ async function openSettingsDialog(): Promise<void> {
         <label class="row"><input type="checkbox" id="pref-grid" ${preferences.showGrid ? 'checked' : ''}/> Show canvas dot grid</label>
       </div>
       <div class="settings-section">
-        <h3>Workspace (Read-only)</h3>
+        <h3>Workspace</h3>
         <div class="readonly-pill"><strong>Active Workspace:</strong> ${escapeHtml(workspaceInfo.label)}${workspaceDir ? `<div style="font-size:10.5px;margin-top:2px">${escapeHtml(workspaceDir)}</div>` : ''}</div>
       </div>
     `;
@@ -3069,17 +2884,6 @@ function wireTooltips(): void {
 }
 
 function renderModePill(): string {
-  if (historyPreviewStory && historyPreviewId) {
-    const cp = checkpoints.find((c) => c.id === historyPreviewId);
-    const label = cp ? cp.label : 'Historical snapshot';
-    return `
-      <div class="mode-pill preview-pill">
-        <span>Previewing: ${escapeHtml(label)}</span>
-        <button id="pill-restore-cp">Restore</button>
-        <button id="pill-exit-cp">Exit</button>
-      </div>
-    `;
-  }
   if (connectMode && !connectFromId) {
     const label = connectStyle === 'arc'
       ? 'Arc (1/2): Click source card or cluster'
@@ -3129,7 +2933,6 @@ function renderAll(): void {
         ${workspaceInfo.isWorktree ? `<button class="icon-btn" id="btn-worktree-cue" data-tip="${escapeHtml(`${workspaceInfo.mainRepo ? workspaceInfo.mainRepo.split('/').pop() : workspaceInfo.label} · ${workspaceInfo.branch || 'linked'}`)}">${icons.branch(13)}</button>` : ''}
       </div>
       <div class="zone1-right">
-        <button class="icon-btn ${activeDrawer === 'history' ? 'active' : ''}" id="btn-history" data-tip="Version history &amp; replay" data-kbd="H">${icons.history(15)}</button>
         <button class="icon-btn" id="btn-export-png" data-tip="Export timeline as PNG">${icons.exportImage(15)}</button>
         <button class="icon-btn" id="btn-refresh" data-tip="Sync canvas from disk">${icons.refresh(15)}</button>
         <button class="icon-btn" id="btn-fit" data-tip="Fit canvas" data-kbd="0">${icons.fit(15)}</button>
@@ -3140,8 +2943,8 @@ function renderAll(): void {
     <!-- Zone 2: Contextual Strip -->
     <nav class="zone2" aria-label="Canvas tools">
       <div class="tool-group">
-        <button class="icon-btn" id="btn-undo" data-tip="Undo" data-kbd="⌘Z" ${undoStack.length === 0 || historyPreviewStory ? 'disabled' : ''}>${icons.undo(15)}</button>
-        <button class="icon-btn" id="btn-redo" data-tip="Redo" data-kbd="⇧⌘Z" ${redoStack.length === 0 || historyPreviewStory ? 'disabled' : ''}>${icons.redo(15)}</button>
+        <button class="icon-btn" id="btn-undo" data-tip="Undo" data-kbd="⌘Z" ${undoStack.length === 0 ? 'disabled' : ''}>${icons.undo(15)}</button>
+        <button class="icon-btn" id="btn-redo" data-tip="Redo" data-kbd="⇧⌘Z" ${redoStack.length === 0 ? 'disabled' : ''}>${icons.redo(15)}</button>
         <div class="tool-divider"></div>
         <button class="icon-btn ${recorder.recording ? 'recording' : ''}" id="btn-voice" data-tip="${recorder.recording ? 'Stop voice recording' : 'Add voice note card'}" data-kbd="V">
           ${recorder.recording ? icons.stop(15) : icons.mic(15)}
@@ -3182,7 +2985,7 @@ function renderAll(): void {
             <div class="row">${brandLogoSVG('gw-sticker-halo-ws', 24)}<h2>Connect Workspace</h2></div>
             <p>Ghostwriter binds to this conversation's active workspace (or linked Git worktree) and stores each <code>*.ghostwriter</code> bundle inside it so you can version stories in Git.</p>
             ${hostCanMessage
-              ? `<button class="btn-primary" id="btn-connect-workspace">${icons.folder(14)}<span>Connect Workspace</span></button>`
+              ? `<button class="btn-primary" id="btn-connect-workspace" ${connectInFlight ? 'disabled' : ''}>${icons.folder(14)}<span>${connectInFlight ? 'Connecting…' : 'Connect Workspace'}</span></button>`
               : `<div class="readonly-pill">Ask Antigravity in chat to open Ghostwriter for this workspace.</div>`
             }
           </div>
@@ -3316,7 +3119,7 @@ function renderAll(): void {
       selectedNodeId = null;
       selectedClusterId = null;
       activeDrawer = 'none';
-      persistStory(true, { historyLabel: isArc ? 'Added narrative callback arc' : (bidirectional ? 'Added bidirectional connection' : 'Added connection') });
+      persistStory(true);
       renderAll();
       showStatus(isArc ? 'Added dashed narrative arc (⌘Z to undo · double-click to edit label).' : 'Connected cards (⌘Z to undo · double-click edge to edit).');
     },
@@ -3340,7 +3143,7 @@ function renderAll(): void {
       selectedEdgeId = null;
       selectedClusterId = null;
       activeDrawer = 'inspector';
-      persistStory(true, { historyLabel: `Forked ${br.title} at ${Math.round(forkT)}%` });
+      persistStory(true);
       renderAll();
       showStatus(`Forked "${br.title}" at ${Math.round(forkT)}% (⌘Z to undo).`);
     },
@@ -3378,10 +3181,6 @@ function renderAll(): void {
     connectFromId = null;
     renderAll();
   });
-  document.getElementById('pill-restore-cp')?.addEventListener('click', () => {
-    if (historyPreviewId) void restoreCheckpoint(historyPreviewId);
-  });
-  document.getElementById('pill-exit-cp')?.addEventListener('click', () => exitHistoryPreview());
 
   // Header & Toolbar bindings
   document.getElementById('btn-connect-workspace')?.addEventListener('click', () => void triggerConnectWorkspace());
@@ -3396,18 +3195,6 @@ function renderAll(): void {
   document.getElementById('btn-worktree-cue')?.addEventListener('click', () => {
     activeDrawer = activeDrawer === 'stories' ? 'none' : 'stories';
     renderDrawer();
-  });
-  document.getElementById('btn-history')?.addEventListener('click', () => {
-    if (activeDrawer === 'history') {
-      exitHistoryPreview();
-      activeDrawer = 'none';
-      renderAll();
-    } else {
-      exitInteractiveModes();
-      activeDrawer = 'history';
-      renderAll();
-      void loadHistoryList(true);
-    }
   });
   document.getElementById('btn-export-png')?.addEventListener('click', () => void exportTimelineAsPNG());
   document.getElementById('btn-refresh')?.addEventListener('click', () => void syncFromDisk(true));
@@ -3439,7 +3226,6 @@ function renderAll(): void {
     renderAll();
   });
   document.getElementById('btn-branch')?.addEventListener('click', () => {
-    if (historyPreviewStory) exitHistoryPreview();
     const next = !branchMode;
     exitInteractiveModes();
     branchMode = next;
@@ -3447,7 +3233,6 @@ function renderAll(): void {
     renderAll();
   });
   document.getElementById('btn-connect')?.addEventListener('click', () => {
-    if (historyPreviewStory) exitHistoryPreview();
     const next = !(connectMode && connectStyle === 'solid');
     exitInteractiveModes();
     connectMode = next;
@@ -3456,7 +3241,6 @@ function renderAll(): void {
     renderAll();
   });
   document.getElementById('btn-arc')?.addEventListener('click', () => {
-    if (historyPreviewStory) exitHistoryPreview();
     const next = !(connectMode && connectStyle === 'arc');
     exitInteractiveModes();
     connectMode = next;
@@ -3561,22 +3345,11 @@ window.addEventListener('keydown', (e) => {
     renderAll();
     return;
   }
-  if (e.key.toLowerCase() === 'h' && !e.metaKey && !e.ctrlKey) {
-    activeDrawer = activeDrawer === 'history' ? 'none' : 'history';
-    if (activeDrawer === 'history') {
-      exitInteractiveModes();
-      void loadHistoryList(true);
-    } else {
-      exitHistoryPreview();
-    }
-    renderAll();
-    return;
-  }
-  if (e.key === 'Enter' && !historyPreviewStory && (selectedNodeId || selectedEdgeId || selectedTimelineId || selectedClusterId)) {
+  if (e.key === 'Enter' && (selectedNodeId || selectedEdgeId || selectedTimelineId || selectedClusterId)) {
     activeDrawer = 'inspector';
     renderDrawer();
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && !historyPreviewStory && (selectedNodeId || selectedEdgeId)) {
+  if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedNodeId || selectedEdgeId)) {
     pushUndo();
     if (selectedNodeId) {
       deletedNodeIds.add(selectedNodeId);
@@ -3590,13 +3363,12 @@ window.addEventListener('keydown', (e) => {
       selectedEdgeId = null;
     }
     activeDrawer = 'none';
-    persistStory(true, { historyLabel: 'Deleted item' });
+    persistStory(true);
     renderAll();
   }
   if (e.key === 'Escape') {
     resolveDraftNewNode(false);
     exitInteractiveModes();
-    if (historyPreviewStory) exitHistoryPreview();
     activeDrawer = 'none';
     renderAll();
   }

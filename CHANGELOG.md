@@ -2,6 +2,17 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.2.0] - 2026-12-19
+
+### Changed
+- **`mcp-app-design` v0.2.3 alignment**: Upgraded `bind_token` Connect Workspace rendezvous to bounded sequential long-poll waits (`wait_ms` up to 15 s) with instant channel wakeup, token format validation, earliest-expiring eviction, visible `Connecting…` state, and actionable timeout/error recovery.
+- **Removed custom `history/` checkpoints & replay**: Rely on in-memory Undo/Redo (`⌘Z` / `⇧⌘Z`) and Git for durable story versioning.
+- **Backend & cache cleanups**: Removed unbounded `syncCache`, unified path helpers into `pathguard.go` and base64 writes into `story.WriteBase64File`, moved microphone device probing out of `storyMu` during bootstrap (`BasicStatus()`), and capped UI `previewCache` to a 16-entry LRU.
+- **UI hygiene & security**: Removed `(Read-only)` meta-commentary from Settings, checked `res?.isError` on `Clear` context, and sanitized untrusted `story.json` hex colors in SVG rendering.
+
+### Fixed
+- **Path containment runtime bugs**: Passed `story.DefaultAllowedRoots()` instead of `nil` in `app_sync_story` and `app_export_image`, and added `ValidateLocalPath` guards to `app_record_start`, `SaveStory`, `WriteMaterialiseManifest`, and test coverage for concurrent launcher rename recovery.
+
 ## [0.1.3] - 2026-12-18
 
 ### Fixed

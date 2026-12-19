@@ -168,7 +168,7 @@ async function fetchBuffer(url, fetchImpl = fetch) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-async function downloadVerifiedAsset({
+export async function downloadVerifiedAsset({
   baseUrl,
   assetName,
   destPath,

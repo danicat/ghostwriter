@@ -43,14 +43,11 @@ func CanonicalPath(p string) string {
 			trimmed = u.Path
 		}
 	}
-	abs, err := filepath.Abs(trimmed)
+	resolved, err := ResolveDeepestAncestor(trimmed)
 	if err != nil {
 		return filepath.Clean(trimmed)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(abs)
+	return resolved
 }
 
 // IsWithinDir reports whether target is equal to or nested inside baseDir.
@@ -60,11 +57,7 @@ func IsWithinDir(target, baseDir string) bool {
 	if cTarget == "" || cBase == "" {
 		return false
 	}
-	rel, err := filepath.Rel(cBase, cTarget)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	return isStrictlyWithin(cTarget, cBase)
 }
 
 // ResolveWorkspace inspects dir to detect normal projects, git worktrees, or unassigned state.

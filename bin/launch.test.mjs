@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  downloadVerifiedAsset,
   ensureBinary,
   mapPlatform,
   parseChecksums,
@@ -300,6 +301,91 @@ test('pruneOldCachedBinaries tolerates ENOENT, EBUSY, and EPERM errors', () => {
       });
     });
     assert.equal(idx, 3);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('downloadVerifiedAsset recovers from concurrent rename race (EEXIST, EBUSY, EPERM) when destPath matches SHA-256', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-race-ok-'));
+  try {
+    const assetName = 'ghostwriter-linux-amd64';
+    const binBytes = Buffer.from('#!/bin/sh\necho ok\n');
+    const expectedHash = sha256Hex(binBytes);
+    const checksums = new Map([[assetName, expectedHash]]);
+    const destPath = path.join(tmp, 'ghostwriter-v0.1.2-linux-amd64');
+    fs.writeFileSync(destPath, binBytes);
+
+    const fakeFetch = async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => binBytes,
+    });
+
+    for (const code of ['EEXIST', 'EBUSY', 'EPERM']) {
+      let seenTmpPath = '';
+      await downloadVerifiedAsset({
+        baseUrl: 'https://example.test/releases/download/v0.1.2',
+        assetName,
+        destPath,
+        checksums,
+        isWindows: false,
+        fetchImpl: fakeFetch,
+        renameImpl: (tmpPath) => {
+          seenTmpPath = tmpPath;
+          const err = new Error(`simulated ${code}`);
+          err.code = code;
+          throw err;
+        },
+      });
+
+      assert.ok(seenTmpPath, `renameImpl should be called for ${code}`);
+      assert.equal(fs.existsSync(seenTmpPath), false, `temp file should be deleted for ${code}`);
+      assert.deepEqual(fs.readdirSync(tmp), [path.basename(destPath)]);
+      assert.deepEqual(fs.readFileSync(destPath), binBytes);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('downloadVerifiedAsset rethrows rename race error when existing destPath has mismatched SHA-256', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-race-bad-'));
+  try {
+    const assetName = 'ghostwriter-linux-amd64';
+    const binBytes = Buffer.from('#!/bin/sh\necho ok\n');
+    const badBytes = Buffer.from('corrupt-existing-binary');
+    const checksums = new Map([[assetName, sha256Hex(binBytes)]]);
+    const destPath = path.join(tmp, 'ghostwriter-v0.1.2-linux-amd64');
+    fs.writeFileSync(destPath, badBytes);
+
+    let seenTmpPath = '';
+    await assert.rejects(
+      () => downloadVerifiedAsset({
+        baseUrl: 'https://example.test/releases/download/v0.1.2',
+        assetName,
+        destPath,
+        checksums,
+        isWindows: false,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => binBytes,
+        }),
+        renameImpl: (tmpPath) => {
+          seenTmpPath = tmpPath;
+          const err = new Error('simulated EEXIST');
+          err.code = 'EEXIST';
+          throw err;
+        },
+      }),
+      { code: 'EEXIST' },
+    );
+
+    assert.ok(seenTmpPath);
+    assert.equal(fs.existsSync(seenTmpPath), false);
+    assert.deepEqual(fs.readdirSync(tmp), [path.basename(destPath)]);
+    assert.deepEqual(fs.readFileSync(destPath), badBytes);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -130,6 +130,10 @@ function escapeXml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function safeColor(raw: string | undefined, fallback: string): string {
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : fallback;
+}
+
 function kindAccent(kind: string): { bg: string; badge: string } {
   switch (kind) {
     case 'voice': return { bg: '#FDA4AF', badge: 'Voice' };
@@ -214,7 +218,7 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
       halfW: (maxX - minX) / 2,
       halfH: (maxY - minY) / 2,
     });
-    const color = cl.color || '#C7D2FE';
+    const color = safeColor(cl.color, '#C7D2FE');
     const isSel = cl.id === selectedClusterId;
     const isConnSrc = connectMode && cl.id === connectFromId;
     const isConnHoverTarget = connectMode && Boolean(connectFromId) && cl.id === hoverNodeId && cl.id !== connectFromId;
@@ -278,7 +282,7 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     const isMain = tl.id === 'main';
     const isSel = tl.id === selectedTimelineId;
     const y = SPINE_Y + tl.offsetY;
-    const color = tl.color || (isMain ? '#FDBA74' : '#C7D2FE');
+    const color = safeColor(tl.color, isMain ? '#FDBA74' : '#C7D2FE');
 
     if (isMain) {
       const tickCount = Math.max(4, Math.round(sw / 240));
@@ -384,7 +388,7 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     if (!tl) return '';
     const ax = timelineX(n.timelineT, story);
     const ay = SPINE_Y + tl.offsetY;
-    const color = tl.color || '#FDBA74';
+    const color = safeColor(tl.color, '#FDBA74');
     return `
       <g class="node-tether">
         <line x1="${ax}" y1="${ay}" x2="${n.x}" y2="${n.y}" stroke="${color}" stroke-width="1.75" stroke-dasharray="4 3" opacity="0.85"/>

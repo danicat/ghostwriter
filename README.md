@@ -7,8 +7,7 @@
 - **Sacred Timeline with branching and narrative spine**: Anchor beats along a draggable, stretchable primary timeline, attach a broad-strokes narrative thesis and cover/key visual (blog hero image, book cover, poster, or title illustration), and fork subplot branches that optionally merge back.
 - **Multimodal cards and editorial flags**: Double-click empty canvas to jot a note, attach local files or URLs, place draggable Voice Note cards with explicit Record/Stop controls and selectable local microphone inputs (native macOS AVFoundation or `ffmpeg`/`sox`), or add `research`, `illustration`, and `task` cards. Mark note cards with **Citation** (preserve verbatim) or **Copyedit only** (grammar and typos without changing voice).
 - **Clusters, callback arcs, and PNG export**: Group cards under named cluster halos, anchor clusters directly to the timeline, connect any two cards or clusters with directed (`->`), bidirectional (`<->`), or dashed narrative callback arcs, and export the full Sacred Timeline as a high-resolution 2x PNG.
-- **Git-safe workspace bundles**: Every story lives as a self-contained `<slug>.ghostwriter/` folder (`story.json`, `assets/`, `history/`, and `materialise.json`) inside your active workspace or linked Git worktree, with zero absolute filesystem paths written to tracked JSON files.
-- **Version history and replay**: Browse and restore automatic or manual checkpoints, and replay story evolution step by step.
+- **Git-safe workspace bundles**: Every story lives as a self-contained `<slug>.ghostwriter/` folder (`story.json`, `assets/`, and `materialise.json`) inside your active workspace or linked Git worktree, with zero absolute filesystem paths written to tracked JSON files.
 - **Host-agent delegated AI**: Ghostwriter never asks for separate API keys. Research, Nano Banana 3 illustrations, canvas Task cards, and Materialise handoffs route cleanly through your active Antigravity conversation and enforce every story-selected Agent Skill.
 
 ## Install
@@ -43,9 +42,9 @@ This is not an officially supported Google product.
 ---
 
 <p align="center">
-  <a href="https://github.com/danicat/speedgrapher">← Speedgrapher</a>
+  <a href="https://github.com/danicat/game-studio">← Game Studio</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/danicat/chibiten">Chibiten →</a>
+  <a href="https://github.com/danicat/godoctor">GoDoctor →</a>
 </p>

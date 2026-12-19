@@ -117,20 +117,20 @@ func (m *Manager) detectBackend() {
 	}
 }
 
-// Status reports backend availability and whether a recording is in progress.
-func (m *Manager) Status() Status {
+func (m *Manager) statusSnapshot() (st Status, backend, helper string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.backendName == "" {
 		m.detectBackend()
 	}
 
-	st := Status{
+	st = Status{
 		Available: m.backendName != "",
 		Backend:   m.backendName,
 		Recording: m.cmd != nil,
 	}
-	helper := m.helperPath
-	backend := m.backendName
+	helper = m.helperPath
+	backend = m.backendName
 	switch m.backendName {
 	case "avfoundation":
 		st.Detail = "Native macOS AVFoundation microphone recorder ready."
@@ -147,8 +147,20 @@ func (m *Manager) Status() Status {
 		st.OutputPath = m.outputPath
 		st.StoryDir = m.storyDir
 	}
-	m.mu.Unlock()
+	return st, backend, helper
+}
 
+// BasicStatus reports backend availability and active recording state without
+// spawning a subprocess to enumerate microphone devices.
+func (m *Manager) BasicStatus() Status {
+	st, _, _ := m.statusSnapshot()
+	return st
+}
+
+// Status reports backend availability, active recording state, and selectable
+// microphone input devices.
+func (m *Manager) Status() Status {
+	st, backend, helper := m.statusSnapshot()
 	st.Devices = listBackendDevices(backend, helper)
 	return st
 }

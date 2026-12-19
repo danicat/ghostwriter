@@ -131,7 +131,6 @@ func (s *Store) CreateStory(baseDir, title, description string) (*Story, error) 
 	if err := s.SaveStory(st); err != nil {
 		return nil, err
 	}
-	_, _ = s.RecordCheckpoint(st, "auto", "user", "Story created", true)
 	return st, nil
 }
 
@@ -182,9 +181,9 @@ func (s *Store) SaveStory(st *Story) error {
 	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return errors.New("story folder path is required")
 	}
-	absDir := CanonicalPath(st.FolderPath)
-	if absDir == "" {
-		return errors.New("resolve story folder: empty path")
+	absDir, err := ValidateLocalPath(st.FolderPath, DefaultAllowedRoots())
+	if err != nil {
+		return fmt.Errorf("invalid story folder: %w", err)
 	}
 
 	// Rename folder on disk when the story's title slug changes.
@@ -374,7 +373,7 @@ func (s *Store) ListStories(workspaceDir string) ([]StorySummary, error) {
 }
 
 // portableStoryForDisk clones st and strips machine-specific absolute paths so
-// story.json and history snapshots are clean and safe to commit to Git.
+// story.json is clean and safe to commit to Git.
 func portableStoryForDisk(st *Story) Story {
 	cp := *st
 	cp.FolderPath = ""
@@ -445,34 +444,45 @@ func (s *Store) ImportFileAsset(storyDir, srcPath string) (relPath, absPath, mim
 	return relPath, absPath, mimeType, n, kind, nil
 }
 
-// ImportBase64Asset decodes a base64 payload (from UI drag-and-drop) into <storyDir>/assets/.
-func (s *Store) ImportBase64Asset(storyDir, filename, declaredMime, b64Data string) (relPath, absPath, mimeType string, size int64, kind NodeKind, err error) {
+// WriteBase64File validates storyDir and relPath, strips any optional data:...;base64,
+// prefix, decodes the base64 payload, creates parent directories, and writes the file.
+func WriteBase64File(storyDir, relPath, b64Data string) (absPath string, size int64, err error) {
 	validStoryDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots())
 	if err != nil {
-		return "", "", "", 0, "", fmt.Errorf("invalid story directory: %w", err)
+		return "", 0, fmt.Errorf("invalid story directory: %w", err)
 	}
-	if idx := strings.Index(b64Data, ","); idx != -1 && strings.HasPrefix(b64Data[:idx], "data:") {
-		b64Data = b64Data[idx+1:]
-	}
-	raw, err := base64.StdEncoding.DecodeString(b64Data)
-	if err != nil {
-		return "", "", "", 0, "", fmt.Errorf("decode base64 asset: %w", err)
-	}
-	safeName := fmt.Sprintf("%d-%s", time.Now().UnixMilli(), sanitizeFileName(filename))
-	relPath = filepath.Join(AssetsDirName, safeName)
 	absPath, err = ValidateRelativeChild(validStoryDir, relPath)
 	if err != nil {
-		return "", "", "", 0, "", fmt.Errorf("invalid asset destination: %w", err)
+		return "", 0, fmt.Errorf("invalid destination path: %w", err)
+	}
+	raw := strings.TrimSpace(b64Data)
+	if idx := strings.Index(raw, ","); idx != -1 && strings.HasPrefix(raw[:idx], "data:") {
+		raw = raw[idx+1:]
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return "", 0, fmt.Errorf("decode base64 data: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		return "", "", "", 0, "", fmt.Errorf("ensure assets dir: %w", err)
+		return "", 0, fmt.Errorf("ensure parent directory: %w", err)
 	}
-	if err := os.WriteFile(absPath, raw, 0o644); err != nil {
-		return "", "", "", 0, "", fmt.Errorf("write asset file: %w", err)
+	if err := os.WriteFile(absPath, decoded, 0o644); err != nil {
+		return "", 0, fmt.Errorf("write file: %w", err)
+	}
+	return absPath, int64(len(decoded)), nil
+}
+
+// ImportBase64Asset decodes a base64 payload (from UI drag-and-drop) into <storyDir>/assets/.
+func (s *Store) ImportBase64Asset(storyDir, filename, declaredMime, b64Data string) (relPath, absPath, mimeType string, size int64, kind NodeKind, err error) {
+	safeName := fmt.Sprintf("%d-%s", time.Now().UnixMilli(), sanitizeFileName(filename))
+	relPath = filepath.Join(AssetsDirName, safeName)
+	absPath, size, err = WriteBase64File(storyDir, relPath, b64Data)
+	if err != nil {
+		return "", "", "", 0, "", err
 	}
 	mimeType = detectMime(filename, declaredMime)
 	kind = InferKindFromMime(mimeType, filename)
-	return relPath, absPath, mimeType, int64(len(raw)), kind, nil
+	return relPath, absPath, mimeType, size, kind, nil
 }
 
 // ReadAssetDataURI returns a data: URI for small previewable assets (images/audio) up to maxBytes.
@@ -550,8 +560,12 @@ func (s *Store) BrowseDirectory(dir string) (string, []DirEntry, error) {
 
 // WriteMaterialiseManifest compiles the story graph into <storyDir>/materialise.json.
 func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*MaterialiseManifest, string, error) {
-	if st == nil || st.FolderPath == "" {
+	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return nil, "", errors.New("story is not loaded")
+	}
+	storyDir, err := ValidateLocalPath(st.FolderPath, DefaultAllowedRoots())
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid story directory: %w", err)
 	}
 	format := strings.TrimSpace(req.TargetFormat)
 	if format == "" {
@@ -576,7 +590,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 			continue
 		}
 		if n.AssetRelPath != "" {
-			n.AssetAbsPath = filepath.Join(st.FolderPath, n.AssetRelPath)
+			n.AssetAbsPath = filepath.Join(storyDir, n.AssetRelPath)
 			assets = append(assets, AssetRef{
 				NodeID:   n.ID,
 				Kind:     n.Kind,
@@ -601,7 +615,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	var slices []TimelineSlice
 	for _, tl := range st.Timelines {
 		if tl.HeroRelPath != "" {
-			tl.HeroAbsPath = filepath.Join(st.FolderPath, tl.HeroRelPath)
+			tl.HeroAbsPath = filepath.Join(storyDir, tl.HeroRelPath)
 			role := strings.TrimSpace(tl.HeroRole)
 			if role == "" {
 				role = "Cover / Key Visual"
@@ -636,7 +650,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	if len(skills) > 0 {
 		wsDir := req.WorkspaceDir
 		if wsDir == "" {
-			wsDir = filepath.Dir(st.FolderPath)
+			wsDir = filepath.Dir(storyDir)
 		}
 		discovered := s.DiscoverSkills(wsDir)
 		byName := make(map[string]SkillInfo, len(discovered))
@@ -659,7 +673,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	manifest := &MaterialiseManifest{
 		StoryTitle:       st.Title,
 		StorySlug:        st.Slug,
-		StoryDir:         st.FolderPath,
+		StoryDir:         storyDir,
 		StoryDescription: st.Description,
 		Skills:           skills,
 		ResolvedSkills:   resolvedSkills,
@@ -676,7 +690,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		Assets:           assets,
 	}
 
-	manifestPath := filepath.Join(st.FolderPath, ManifestFileName)
+	manifestPath := filepath.Join(storyDir, ManifestFileName)
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal materialise manifest: %w", err)

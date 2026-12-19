@@ -16,11 +16,9 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -42,13 +40,6 @@ type pendingBind struct {
 	expiresAt time.Time
 }
 
-type syncStatCache struct {
-	modTime   time.Time
-	size      int64
-	revision  int
-	updatedAt string
-}
-
 // Server wires the Ghostwriter story store and local mic recorder to MCP tools and resources.
 // It keeps zero process-global active-workspace state so multiple workspaces or linked worktrees
 // open side-by-side never cross-contaminate.
@@ -57,9 +48,9 @@ type Server struct {
 	store        *story.Store
 	rec          *recorder.Manager
 	storyMu      sync.Mutex // serializes read-modify-write on story.json
-	syncCache    map[string]syncStatCache
 	bindMu       sync.Mutex
-	pendingBinds map[string]pendingBind // ephemeral one-time tokens for Connect Workspace handshake
+	pendingBinds map[string]pendingBind      // ephemeral one-time tokens for Connect Workspace handshake
+	bindWaiters  map[string]chan pendingBind // instant wakeup channels for waiting app_claim_workspace_bind calls
 }
 
 // New creates a configured Ghostwriter MCP server.
@@ -67,15 +58,15 @@ func New(st *story.Store, rec *recorder.Manager) *Server {
 	s := &Server{
 		store:        st,
 		rec:          rec,
-		syncCache:    map[string]syncStatCache{},
 		pendingBinds: map[string]pendingBind{},
+		bindWaiters:  map[string]chan pendingBind{},
 	}
 	// Never preload a previous project's story/workspace globally at startup;
 	// each session resolves its own workspace cleanly.
 
 	s.mcpServer = mcp.NewServer(&mcp.Implementation{
 		Name:    "ghostwriter",
-		Version: "0.1.3",
+		Version: "0.2.0",
 	}, nil)
 
 	s.registerResource()
@@ -228,7 +219,7 @@ func (s *Server) buildBootstrapPayload(st *story.Story, ws story.WorkspaceInfo) 
 		"workspaceDir":    ws.RootDir,
 		"workspaceInfo":   ws,
 		"preferences":     s.store.LoadPreferences(),
-		"recorder":        s.rec.Status(),
+		"recorder":        s.rec.BasicStatus(),
 	}
 }
 
@@ -248,7 +239,7 @@ func (s *Server) registerModelTools() {
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "open_ghostwriter",
 		Title:       "Ghostwriter",
-		Description: "Open or refresh the Ghostwriter Sacred Timeline and mind-map canvas in the side pane. Call with empty {} to resume the active story or create a new one.",
+		Description: "Open or refresh the Ghostwriter Sacred Timeline and mind-map canvas in the side pane. Pass workspace (or story_dir) to bind to a project, or call with empty {} to open in unbound Connect Workspace mode.",
 		Meta: mcp.Meta{
 			"ui": map[string]any{"resourceUri": AppResourceURI},
 			"com.google.antigravity/ui": map[string]any{
@@ -258,6 +249,10 @@ func (s *Server) registerModelTools() {
 			},
 		},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, any, error) {
+		tok := strings.TrimSpace(in.BindToken)
+		if tok != "" && !isValidBindToken(tok) {
+			return nil, nil, errors.New("invalid bind_token: must be 16-128 characters from [A-Za-z0-9_-]")
+		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		ws := s.resolveWorkspaceForCall(in.Workspace, in.StoryDir)
@@ -268,27 +263,8 @@ func (s *Server) registerModelTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		if tok := strings.TrimSpace(in.BindToken); tok != "" {
-			now := time.Now()
-			s.bindMu.Lock()
-			for k, v := range s.pendingBinds {
-				if now.After(v.expiresAt) {
-					delete(s.pendingBinds, k)
-				}
-			}
-			// Cap ephemeral map at 64 entries.
-			for len(s.pendingBinds) >= 64 {
-				for k := range s.pendingBinds {
-					delete(s.pendingBinds, k)
-					break
-				}
-			}
-			s.pendingBinds[tok] = pendingBind{
-				storyDir:  st.FolderPath,
-				workspace: ws.RootDir,
-				expiresAt: now.Add(60 * time.Second),
-			}
-			s.bindMu.Unlock()
+		if tok != "" {
+			s.fulfillBindToken(tok, st.FolderPath, ws.RootDir, time.Now())
 		}
 		summary := fmt.Sprintf("Opened Ghostwriter story %q (%s, workspace: %s, rev %d) with %d timelines, %d nodes, %d edges, and %d clusters.",
 			st.Title, st.FolderPath, ws.Label, st.Revision, len(st.Timelines), len(st.Nodes), len(st.Edges), len(st.Clusters))
@@ -349,7 +325,6 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		s.rememberActive(st.FolderPath, ws)
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent updated metadata (%s)", st.Title), false)
 		msg := fmt.Sprintf("Updated story %q (%s, rev %d, skills: %v).", st.Title, st.FolderPath, st.Revision, st.Skills)
 		return textResult(msg), map[string]any{"story": st}, nil
 	})
@@ -448,7 +423,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent added %s: %s", node.Kind, node.Title), false)
 		msg := fmt.Sprintf("Added %s node %q (%s) to story %q (rev %d).", node.Kind, node.Title, node.ID, st.Title, st.Revision)
 		return textResult(msg), map[string]any{"node": node, "story": st}, nil
 	})
@@ -542,7 +516,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent updated %s", n.Title), false)
 		msg := fmt.Sprintf("Updated node %q (%s, rev %d).", n.Title, n.ID, st.Revision)
 		return textResult(msg), map[string]any{"node": *n, "story": st}, nil
 	})
@@ -587,7 +560,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent deleted node %s", in.NodeID), false)
 		msg := fmt.Sprintf("Deleted node %s (rev %d).", in.NodeID, st.Revision)
 		return textResult(msg), map[string]any{"deletedNodeId": in.NodeID, "story": st}, nil
 	})
@@ -648,7 +620,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent forked branch: %s", br.Title), false)
 		msg := fmt.Sprintf("Forked branch %q (%s) from %s at %.0f%% (rev %d).", br.Title, br.ID, br.ParentID, br.ForkT, st.Revision)
 		return textResult(msg), map[string]any{"branch": br, "story": st}, nil
 	})
@@ -739,7 +710,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent updated timeline: %s", tl.Title), false)
 		msg := fmt.Sprintf("Updated timeline %q (%s, rev %d).", tl.Title, tl.ID, st.Revision)
 		return textResult(msg), map[string]any{"timeline": *tl, "story": st}, nil
 	})
@@ -789,7 +759,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent deleted branch %s", in.TimelineID), false)
 		msg := fmt.Sprintf("Deleted branch %s (rev %d).", in.TimelineID, st.Revision)
 		return textResult(msg), map[string]any{"deletedTimelineId": in.TimelineID, "story": st}, nil
 	})
@@ -843,7 +812,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", "Agent connected nodes", false)
 		msg := fmt.Sprintf("Connected %s and %s (%s, rev %d).", edge.SourceID, edge.TargetID, edge.Direction, st.Revision)
 		return textResult(msg), map[string]any{"edge": edge, "story": st}, nil
 	})
@@ -898,7 +866,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", "Agent updated edge", false)
 		msg := fmt.Sprintf("Updated edge %s (rev %d).", e.ID, st.Revision)
 		return textResult(msg), map[string]any{"edge": *e, "story": st}, nil
 	})
@@ -935,7 +902,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", "Agent deleted edge", false)
 		msg := fmt.Sprintf("Deleted edge %s (rev %d).", in.EdgeID, st.Revision)
 		return textResult(msg), map[string]any{"deletedEdgeId": in.EdgeID, "story": st}, nil
 	})
@@ -996,7 +962,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent created cluster: %s", cl.Title), false)
 		msg := fmt.Sprintf("Created cluster %q (%s, rev %d).", cl.Title, cl.ID, st.Revision)
 		return textResult(msg), map[string]any{"cluster": cl, "story": st}, nil
 	})
@@ -1082,7 +1047,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", fmt.Sprintf("Agent updated cluster: %s", cl.Title), false)
 		msg := fmt.Sprintf("Updated cluster %q (%s, rev %d).", cl.Title, cl.ID, st.Revision)
 		return textResult(msg), map[string]any{"cluster": *cl, "story": st}, nil
 	})
@@ -1132,7 +1096,6 @@ func (s *Server) registerModelTools() {
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(st, "auto", "agent", "Agent deleted cluster", false)
 		msg := fmt.Sprintf("Deleted cluster %s (rev %d).", in.ClusterID, st.Revision)
 		return textResult(msg), map[string]any{"deletedClusterId": in.ClusterID, "story": st}, nil
 	})
@@ -1144,6 +1107,7 @@ func (s *Server) registerAppTools() {
 	// app_claim_workspace_bind (single-use bind_token rendezvous for Connect Workspace)
 	type claimBindInput struct {
 		BindToken string `json:"bind_token"`
+		WaitMs    int    `json:"wait_ms,omitempty"`
 	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_claim_workspace_bind",
@@ -1154,15 +1118,13 @@ func (s *Server) registerAppTools() {
 			return nil, nil, err
 		}
 		tok := strings.TrimSpace(in.BindToken)
-		if tok == "" {
-			return textResult("No token."), map[string]any{"bound": false}, nil
+		if !isValidBindToken(tok) {
+			return nil, nil, errors.New("invalid bind_token: must be 16-128 characters from [A-Za-z0-9_-]")
 		}
-		s.bindMu.Lock()
-		b, ok := s.pendingBinds[tok]
-		if ok {
-			delete(s.pendingBinds, tok)
+		b, ok, err := s.claimBindToken(ctx, tok, in.WaitMs)
+		if err != nil {
+			return nil, nil, err
 		}
-		s.bindMu.Unlock()
 		if !ok || time.Now().After(b.expiresAt) {
 			return textResult("Pending."), map[string]any{"bound": false}, nil
 		}
@@ -1183,7 +1145,6 @@ func (s *Server) registerAppTools() {
 		Story              story.Story `json:"story"`
 		BaseRevision       int         `json:"baseRevision,omitempty"`
 		Replace            bool        `json:"replace,omitempty"`
-		HistoryLabel       string      `json:"historyLabel,omitempty"`
 		DeletedNodeIDs     []string    `json:"deletedNodeIds,omitempty"`
 		DeletedEdgeIDs     []string    `json:"deletedEdgeIds,omitempty"`
 		DeletedTimelineIDs []string    `json:"deletedTimelineIds,omitempty"`
@@ -1217,115 +1178,9 @@ func (s *Server) registerAppTools() {
 		if err := s.store.SaveStory(&st); err != nil {
 			return nil, nil, err
 		}
-		_, _ = s.store.RecordCheckpoint(&st, "auto", "user", in.HistoryLabel, false)
 		ws := s.resolveWorkspaceForCall("", st.FolderPath)
 		s.rememberActive(st.FolderPath, ws)
 		return textResult("Saved story."), map[string]any{"story": st, "merged": merged}, nil
-	})
-
-	// app_list_history
-	type histListInput struct {
-		StoryDir string `json:"storyDir"`
-	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
-		Name:        "app_list_history",
-		Description: "List saved history checkpoints for a story.",
-		Meta:        appOnly,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in histListInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		s.storyMu.Lock()
-		defer s.storyMu.Unlock()
-		list, err := s.store.ListCheckpoints(in.StoryDir)
-		if err != nil {
-			return nil, nil, err
-		}
-		// Seed an initial checkpoint for stories created before history was enabled.
-		if len(list) == 0 && strings.TrimSpace(in.StoryDir) != "" {
-			if st, err := s.store.LoadStory(in.StoryDir); err == nil {
-				if cp, err := s.store.RecordCheckpoint(st, "auto", "user", "Current state snapshot", true); err == nil && cp != nil {
-					list = []story.CheckpointMeta{*cp}
-				}
-			}
-		}
-		return textResult("Listed history."), map[string]any{"checkpoints": list}, nil
-	})
-
-	// app_create_checkpoint
-	type cpCreateInput struct {
-		StoryDir string `json:"storyDir"`
-		Label    string `json:"label"`
-	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
-		Name:        "app_create_checkpoint",
-		Description: "Save a named manual checkpoint of the current story.",
-		Meta:        appOnly,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in cpCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		s.storyMu.Lock()
-		defer s.storyMu.Unlock()
-		st, err := s.store.LoadStory(in.StoryDir)
-		if err != nil {
-			return nil, nil, err
-		}
-		label := strings.TrimSpace(in.Label)
-		if label == "" {
-			label = fmt.Sprintf("Checkpoint (rev %d)", st.Revision)
-		}
-		cp, err := s.store.RecordCheckpoint(st, "manual", "user", label, true)
-		if err != nil {
-			return nil, nil, err
-		}
-		list, _ := s.store.ListCheckpoints(in.StoryDir)
-		return textResult("Saved checkpoint."), map[string]any{"checkpoint": cp, "checkpoints": list}, nil
-	})
-
-	// app_get_checkpoint
-	type cpGetInput struct {
-		StoryDir     string `json:"storyDir"`
-		CheckpointID string `json:"checkpointId"`
-	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
-		Name:        "app_get_checkpoint",
-		Description: "Load a historical checkpoint snapshot for live canvas preview or replay.",
-		Meta:        appOnly,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in cpGetInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		s.storyMu.Lock()
-		defer s.storyMu.Unlock()
-		snap, err := s.store.LoadCheckpoint(in.StoryDir, in.CheckpointID)
-		if err != nil {
-			return nil, nil, err
-		}
-		return textResult("Loaded checkpoint."), map[string]any{"story": snap}, nil
-	})
-
-	// app_restore_checkpoint
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
-		Name:        "app_restore_checkpoint",
-		Description: "Rewind the story to a previous checkpoint (automatically saving a backup first).",
-		Meta:        appOnly,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in cpGetInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		s.storyMu.Lock()
-		defer s.storyMu.Unlock()
-		restored, meta, err := s.store.RestoreCheckpoint(in.StoryDir, in.CheckpointID)
-		if err != nil {
-			return nil, nil, err
-		}
-		list, _ := s.store.ListCheckpoints(in.StoryDir)
-		return textResult("Restored checkpoint."), map[string]any{
-			"story":       restored,
-			"checkpoint":  meta,
-			"checkpoints": list,
-		}, nil
 	})
 
 	// app_sync_story (lightweight live refresh check for external/agent canvas mutations)
@@ -1347,31 +1202,9 @@ func (s *Server) registerAppTools() {
 		if strings.TrimSpace(in.StoryDir) == "" {
 			return textResult("No story."), map[string]any{"changed": false}, nil
 		}
-		canonDir, err := story.ValidateLocalPath(in.StoryDir, nil)
+		canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
 		if err != nil {
 			return nil, nil, err
-		}
-		storyFile := filepath.Join(canonDir, "story.json")
-		if info, statErr := os.Stat(storyFile); statErr == nil {
-			if cached, ok := s.syncCache[canonDir]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
-				if !(cached.revision > in.Revision || (cached.revision == in.Revision && in.UpdatedAt != "" && cached.updatedAt > in.UpdatedAt)) {
-					return textResult("Up to date."), map[string]any{"changed": false}, nil
-				}
-			}
-			disk, err := s.store.LoadStory(canonDir)
-			if err != nil {
-				return nil, nil, err
-			}
-			s.syncCache[canonDir] = syncStatCache{
-				modTime:   info.ModTime(),
-				size:      info.Size(),
-				revision:  disk.Revision,
-				updatedAt: disk.UpdatedAt,
-			}
-			if disk.Revision > in.Revision || (disk.Revision == in.Revision && in.UpdatedAt != "" && disk.UpdatedAt > in.UpdatedAt) {
-				return textResult("Story updated."), map[string]any{"changed": true, "story": disk}, nil
-			}
-			return textResult("Up to date."), map[string]any{"changed": false}, nil
 		}
 		disk, err := s.store.LoadStory(canonDir)
 		if err != nil {
@@ -1555,19 +1388,7 @@ func (s *Server) registerAppTools() {
 		if err := requireUIClient(req); err != nil {
 			return nil, nil, err
 		}
-		canonDir, err := story.ValidateLocalPath(in.StoryDir, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		raw := strings.TrimSpace(in.Data)
-		if idx := strings.Index(raw, ","); idx >= 0 && strings.HasPrefix(raw, "data:") {
-			raw = raw[idx+1:]
-		}
-		decoded, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil {
-			return nil, nil, fmt.Errorf("decode PNG data: %w", err)
-		}
-		if len(decoded) == 0 {
+		if strings.TrimSpace(in.Data) == "" {
 			return nil, nil, errors.New("exported PNG data is empty")
 		}
 		name := filepath.Base(strings.TrimSpace(in.Filename))
@@ -1577,17 +1398,14 @@ func (s *Server) registerAppTools() {
 		if !strings.HasSuffix(strings.ToLower(name), ".png") {
 			name += ".png"
 		}
-		targetPath, err := story.ValidateRelativeChild(canonDir, name)
+		targetPath, size, err := story.WriteBase64File(in.StoryDir, name, in.Data)
 		if err != nil {
 			return nil, nil, err
-		}
-		if err := os.WriteFile(targetPath, decoded, 0o644); err != nil {
-			return nil, nil, fmt.Errorf("write exported PNG: %w", err)
 		}
 		return textResult("Exported timeline PNG."), map[string]any{
 			"absPath":   targetPath,
 			"filename":  name,
-			"sizeBytes": len(decoded),
+			"sizeBytes": size,
 		}, nil
 	})
 
@@ -1625,11 +1443,15 @@ func (s *Server) registerAppTools() {
 		if err := requireUIClient(req); err != nil {
 			return nil, nil, err
 		}
+		canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
+		if err != nil {
+			return nil, nil, err
+		}
 		deviceID := strings.TrimSpace(in.DeviceID)
 		if deviceID == "" {
 			deviceID = strings.TrimSpace(s.store.LoadPreferences().MicrophoneID)
 		}
-		if err := s.rec.Start(in.StoryDir, deviceID); err != nil {
+		if err := s.rec.Start(canonDir, deviceID); err != nil {
 			return nil, nil, err
 		}
 		return textResult("Recording started."), map[string]any{"recorder": s.rec.Status()}, nil
@@ -1794,6 +1616,116 @@ func dedupeStrings(in []string) []string {
 		out = append(out, clean)
 	}
 	return out
+}
+
+func isValidBindToken(tok string) bool {
+	if len(tok) < 16 || len(tok) > 128 {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (s *Server) fulfillBindToken(tok, storyDir, workspace string, now time.Time) {
+	entry := pendingBind{
+		storyDir:  storyDir,
+		workspace: workspace,
+		expiresAt: now.Add(60 * time.Second),
+	}
+	s.bindMu.Lock()
+	defer s.bindMu.Unlock()
+
+	if ch, waiting := s.bindWaiters[tok]; waiting {
+		delete(s.bindWaiters, tok)
+		ch <- entry
+		return
+	}
+
+	for k, v := range s.pendingBinds {
+		if now.After(v.expiresAt) {
+			delete(s.pendingBinds, k)
+		}
+	}
+	// Cap ephemeral map at 64 entries, evicting earliest-expiring entries first.
+	for len(s.pendingBinds) >= 64 {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, v := range s.pendingBinds {
+			if first || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(s.pendingBinds, oldestKey)
+	}
+	s.pendingBinds[tok] = entry
+}
+
+func (s *Server) claimBindToken(ctx context.Context, tok string, waitMs int) (pendingBind, bool, error) {
+	if waitMs < 0 {
+		waitMs = 0
+	}
+	if waitMs > 15000 {
+		waitMs = 15000
+	}
+
+	s.bindMu.Lock()
+	if b, ok := s.pendingBinds[tok]; ok {
+		delete(s.pendingBinds, tok)
+		s.bindMu.Unlock()
+		return b, true, nil
+	}
+	if waitMs == 0 {
+		s.bindMu.Unlock()
+		return pendingBind{}, false, nil
+	}
+
+	ch := make(chan pendingBind, 1)
+	s.bindWaiters[tok] = ch
+	s.bindMu.Unlock()
+
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+	defer timer.Stop()
+
+	var b pendingBind
+	var ok bool
+	select {
+	case b = <-ch:
+		ok = true
+	case <-timer.C:
+		ok = false
+	case <-ctx.Done():
+		ok = false
+	}
+
+	s.bindMu.Lock()
+	if cur, exists := s.bindWaiters[tok]; exists && cur == ch {
+		delete(s.bindWaiters, tok)
+	}
+	if !ok {
+		select {
+		case b = <-ch:
+			ok = true
+		default:
+		}
+	}
+	s.bindMu.Unlock()
+
+	if !ok && ctx.Err() != nil {
+		return pendingBind{}, false, ctx.Err()
+	}
+	return b, ok, nil
 }
 
 func clamp(v, lo, hi float64) float64 {

@@ -150,19 +150,6 @@ export interface Preferences {
   showGrid: boolean;
 }
 
-export interface CheckpointMeta {
-  id: string;
-  revision: number;
-  timestamp: string;
-  label: string;
-  kind: 'auto' | 'manual' | 'restore';
-  actor: 'user' | 'agent';
-  nodeCount: number;
-  edgeCount: number;
-  timelineCount: number;
-  clusterCount: number;
-}
-
 export interface BootstrapPayload {
   story?: Story | null;
   needsWorkspace?: boolean;

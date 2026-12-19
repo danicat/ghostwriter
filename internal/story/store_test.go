@@ -168,33 +168,12 @@ func TestStoreLifecycleAndMaterialise(t *testing.T) {
 		t.Fatalf("expected revision bumped to disk rev 5, got %d", merged.Revision)
 	}
 
-	// Verify checkpoint recording and restore (rewind).
-	cp1, err := stStore.RecordCheckpoint(reloaded, "manual", "user", "First milestone", true)
-	if err != nil {
-		t.Fatalf("RecordCheckpoint: %v", err)
-	}
-	reloaded.Nodes = append(reloaded.Nodes, Node{ID: "temp-node", Kind: KindNote, Title: "Temporary"})
-	if err := stStore.SaveStory(reloaded); err != nil {
-		t.Fatalf("SaveStory after extra node: %v", err)
-	}
-	restored, _, err := stStore.RestoreCheckpoint(st.FolderPath, cp1.ID)
-	if err != nil {
-		t.Fatalf("RestoreCheckpoint: %v", err)
-	}
-	if len(restored.Nodes) != 3 {
-		t.Fatalf("expected 3 nodes after restore, got %d", len(restored.Nodes))
-	}
-	cps, err := stStore.ListCheckpoints(st.FolderPath)
-	if err != nil || len(cps) < 3 {
-		t.Fatalf("expected >= 3 checkpoints (initial, manual, before rewind, restore), got %d err=%v", len(cps), err)
-	}
-
 	// Verify pending task nodes are batched into materialise.json while done tasks are excluded.
-	restored.Nodes = append(restored.Nodes,
+	reloaded.Nodes = append(reloaded.Nodes,
 		Node{ID: "t1", Kind: KindTask, Title: "Summarise group", Body: "Replace cluster cards with one summary", TimelineID: "main", TimelineT: 40},
 		Node{ID: "t2", Kind: KindTask, Title: "Already done", Body: "Split intro", Tags: []string{"task-done"}, TimelineID: "main", TimelineT: 10},
 	)
-	manifest2, _, err := stStore.WriteMaterialiseManifest(restored, MaterialiseRequest{TargetFormat: "blog_post"})
+	manifest2, _, err := stStore.WriteMaterialiseManifest(reloaded, MaterialiseRequest{TargetFormat: "blog_post"})
 	if err != nil {
 		t.Fatalf("WriteMaterialiseManifest with tasks: %v", err)
 	}
@@ -203,31 +182,31 @@ func TestStoreLifecycleAndMaterialise(t *testing.T) {
 	}
 
 	// Verify renaming a story title updates both its slug and *.ghostwriter folder on disk.
-	oldDir := restored.FolderPath
-	restored.Title = "Deep Dive into MCP Apps"
-	if err := stStore.SaveStory(restored); err != nil {
+	oldDir := reloaded.FolderPath
+	reloaded.Title = "Deep Dive into MCP Apps"
+	if err := stStore.SaveStory(reloaded); err != nil {
 		t.Fatalf("SaveStory rename: %v", err)
 	}
-	if restored.Slug != "deep-dive-into-mcp-apps" {
-		t.Fatalf("expected slug deep-dive-into-mcp-apps, got %q", restored.Slug)
+	if reloaded.Slug != "deep-dive-into-mcp-apps" {
+		t.Fatalf("expected slug deep-dive-into-mcp-apps, got %q", reloaded.Slug)
 	}
-	if filepath.Base(restored.FolderPath) != "deep-dive-into-mcp-apps.ghostwriter" {
-		t.Fatalf("expected renamed folder deep-dive-into-mcp-apps.ghostwriter, got %q", restored.FolderPath)
+	if filepath.Base(reloaded.FolderPath) != "deep-dive-into-mcp-apps.ghostwriter" {
+		t.Fatalf("expected renamed folder deep-dive-into-mcp-apps.ghostwriter, got %q", reloaded.FolderPath)
 	}
 	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
 		t.Fatalf("expected old folder %q to be renamed away", oldDir)
 	}
-	if _, err := os.Stat(filepath.Join(restored.FolderPath, StoryFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(reloaded.FolderPath, StoryFileName)); err != nil {
 		t.Fatalf("expected story.json in renamed folder: %v", err)
 	}
 
 	// Verify story.json on disk is Git-safe (no machine-specific absolute paths persisted).
-	rawStory, err := os.ReadFile(filepath.Join(restored.FolderPath, StoryFileName))
+	rawStory, err := os.ReadFile(filepath.Join(reloaded.FolderPath, StoryFileName))
 	if err != nil {
 		t.Fatalf("read story.json: %v", err)
 	}
 	rawStr := string(rawStory)
-	for _, forbidden := range []string{`"folderPath"`, `"heroAbsPath"`, `"assetAbsPath"`, restored.FolderPath} {
+	for _, forbidden := range []string{`"folderPath"`, `"heroAbsPath"`, `"assetAbsPath"`, reloaded.FolderPath} {
 		if strings.Contains(rawStr, forbidden) {
 			t.Fatalf("story.json on disk must not contain %q; got:\n%s", forbidden, rawStr)
 		}
@@ -313,5 +292,38 @@ func TestMaterialiseInheritsAnchoredClusterTimelineAndDeduplicatesTasks(t *testi
 	}
 	if got := manifest.Timelines[0].Nodes[0]; got.ID != "n-member" || got.TimelineT != 25 {
 		t.Fatalf("expected n-member to inherit cluster timelineT=25, got %+v", got)
+	}
+}
+
+func TestStorePathContainmentBlocksUnsafePaths(t *testing.T) {
+	tmp := t.TempDir()
+	stStore, err := NewStore(filepath.Join(tmp, "data"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	unsafePaths := []string{
+		"/etc/evil.ghostwriter",
+		filepath.Join(home, ".ssh", "evil.ghostwriter"),
+	}
+
+	for _, bad := range unsafePaths {
+		st := &Story{
+			Version:    1,
+			ID:         "story-bad",
+			Title:      "Bad Story",
+			Slug:       "bad-story",
+			FolderPath: bad,
+		}
+		if err := stStore.SaveStory(st); err == nil {
+			t.Fatalf("SaveStory(%q): expected error for blocked path, got nil", bad)
+		}
+		if _, _, err := stStore.WriteMaterialiseManifest(st, MaterialiseRequest{TargetFormat: "blog_post"}); err == nil {
+			t.Fatalf("WriteMaterialiseManifest(%q): expected error for blocked path, got nil", bad)
+		}
 	}
 }
