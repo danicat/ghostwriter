@@ -29,7 +29,7 @@ import (
 func main() {
 	rt, err := stdio.Parse(stdio.Config{
 		Name:    "ghostwriter",
-		Version: "0.2.1",
+		Version: "0.2.2",
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ghostwriter: %v\n", err)

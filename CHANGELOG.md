@@ -2,6 +2,11 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.2.2] - 2026-12-20
+
+### Fixed
+- **Backwards-compatible MCP App UI metadata & Windows path handling**: Upgraded `github.com/danicat/mcp-app-kit` to `v0.1.3` (emitting both flat `ui/resourceUri` and nested `ui.resourceUri`, plus Windows 8.3 short-path canonicalization) and made `internal/story/pathguard_test.go` OS-aware.
+
 ## [0.2.1] - 2026-12-20
 
 ### Changed
