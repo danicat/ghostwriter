@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
-:root {
+@import "@danicat/mcp-app-kit-ui/tokens.css";
+@import "@danicat/mcp-app-kit-ui/primitives.css";
+
+:root,
+:root[data-theme="light"] {
   --ui-bg: var(--color-background-primary, #ffffff);
   --ui-surface: var(--color-background-secondary, #f8fafc);
   --ui-surface-highest: #ffffff;
@@ -30,7 +34,7 @@
   --ui-tooltip-bg: #18181b;
   --ui-tooltip-fg: #f8fafc;
   --ui-danger: #dc2626;
-  --ui-font: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --ui-font: var(--ui-font-sans);
 }
 
 :root[data-theme="dark"] {
@@ -48,6 +52,25 @@
   --ui-dot: rgba(253, 186, 116, 0.14);
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #0f172a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --ui-bg: var(--color-background-primary, #0f1117);
+    --ui-surface: var(--color-background-secondary, #171a23);
+    --ui-surface-highest: #1f2430;
+    --ui-text: var(--color-text-primary, #f4f4f5);
+    --ui-text-muted: var(--color-text-secondary, #a1a1aa);
+    --ui-border: var(--color-border-primary, #2b3040);
+    --ui-border-subtle: var(--color-border-secondary, #232836);
+    --ui-accent: #FDBA74;
+    --ui-accent-fg: #231630;
+    --ui-gold: #FDBA74;
+    --ui-gold-soft: #FEF08A;
+    --ui-dot: rgba(253, 186, 116, 0.14);
+    --ui-tooltip-bg: #f8fafc;
+    --ui-tooltip-fg: #0f172a;
+  }
 }
 
 * {

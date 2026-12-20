@@ -29,6 +29,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
 )
 
 const (
@@ -90,7 +92,7 @@ func (s *Store) CreateStory(baseDir, title, description string) (*Story, error) 
 	if strings.TrimSpace(baseDir) == "" {
 		return nil, errors.New("a project workspace folder is required to create a story")
 	}
-	absBase, err := ValidateLocalPath(baseDir, DefaultAllowedRoots())
+	absBase, err := ValidateLocalWritePath(baseDir, DefaultAllowedRoots())
 	if err != nil {
 		return nil, fmt.Errorf("invalid base directory: %w", err)
 	}
@@ -181,7 +183,7 @@ func (s *Store) SaveStory(st *Story) error {
 	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return errors.New("story folder path is required")
 	}
-	absDir, err := ValidateLocalPath(st.FolderPath, DefaultAllowedRoots())
+	absDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots())
 	if err != nil {
 		return fmt.Errorf("invalid story folder: %w", err)
 	}
@@ -239,12 +241,7 @@ func (s *Store) SaveStory(st *Story) error {
 		return fmt.Errorf("marshal story: %w", err)
 	}
 	target := filepath.Join(absDir, StoryFileName)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temporary story file: %w", err)
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := pathguard.WriteFileAtomic(target, data, 0o644); err != nil {
 		return fmt.Errorf("commit story.json: %w", err)
 	}
 	return nil
@@ -400,7 +397,7 @@ func (s *Store) ImportFileAsset(storyDir, srcPath string) (relPath, absPath, mim
 	if err != nil {
 		return "", "", "", 0, "", fmt.Errorf("blocked source file: %w", err)
 	}
-	validStoryDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots())
+	validStoryDir, err := ValidateLocalWritePath(storyDir, DefaultAllowedRoots())
 	if err != nil {
 		return "", "", "", 0, "", fmt.Errorf("invalid story directory: %w", err)
 	}
@@ -447,11 +444,11 @@ func (s *Store) ImportFileAsset(storyDir, srcPath string) (relPath, absPath, mim
 // WriteBase64File validates storyDir and relPath, strips any optional data:...;base64,
 // prefix, decodes the base64 payload, creates parent directories, and writes the file.
 func WriteBase64File(storyDir, relPath, b64Data string) (absPath string, size int64, err error) {
-	validStoryDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots())
+	validStoryDir, err := ValidateLocalWritePath(storyDir, DefaultAllowedRoots())
 	if err != nil {
 		return "", 0, fmt.Errorf("invalid story directory: %w", err)
 	}
-	absPath, err = ValidateRelativeChild(validStoryDir, relPath)
+	absPath, err = ValidateRelativeWriteChild(validStoryDir, relPath)
 	if err != nil {
 		return "", 0, fmt.Errorf("invalid destination path: %w", err)
 	}
@@ -466,7 +463,7 @@ func WriteBase64File(storyDir, relPath, b64Data string) (absPath string, size in
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 		return "", 0, fmt.Errorf("ensure parent directory: %w", err)
 	}
-	if err := os.WriteFile(absPath, decoded, 0o644); err != nil {
+	if err := pathguard.WriteFileAtomic(absPath, decoded, 0o644); err != nil {
 		return "", 0, fmt.Errorf("write file: %w", err)
 	}
 	return absPath, int64(len(decoded)), nil
@@ -563,7 +560,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return nil, "", errors.New("story is not loaded")
 	}
-	storyDir, err := ValidateLocalPath(st.FolderPath, DefaultAllowedRoots())
+	storyDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots())
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid story directory: %w", err)
 	}
@@ -695,7 +692,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal materialise manifest: %w", err)
 	}
-	if err := os.WriteFile(manifestPath, data, 0o644); err != nil {
+	if err := pathguard.WriteFileAtomic(manifestPath, data, 0o644); err != nil {
 		return nil, "", fmt.Errorf("write materialise.json: %w", err)
 	}
 	return manifest, manifestPath, nil
@@ -847,7 +844,7 @@ func (s *Store) SavePreferences(prefs Preferences) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.DataDir, "preferences.json"), data, 0o644)
+	return pathguard.WriteFileAtomic(filepath.Join(s.DataDir, "preferences.json"), data, 0o644)
 }
 
 func (s *Store) remapRememberedStoryPath(oldDir, newDir string) {

@@ -20,72 +20,42 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
 )
 
-var blockedSystemPrefixes = []string{
-	"/etc",
-	"/private/etc",
-	"/var/db",
-	"/private/var/db",
-	"/System",
-	"/usr",
-	"/bin",
-	"/sbin",
-	"/dev",
-	"/proc",
-	"/sys",
-	"/Library/Keychains",
-}
+var (
+	guardCacheMu sync.Mutex
+	guardCache   = map[string]*pathguard.Guard{}
+)
 
-var blockedCredentialSegments = map[string]bool{
-	".ssh":             true,
-	".gnupg":           true,
-	".aws":             true,
-	".kube":            true,
-	".docker":          true,
-	".azure":           true,
-	".gcp":             true,
-	".git-credentials": true,
-	".netrc":           true,
-	".npmrc":           true,
-	"keychains":        true,
-}
+func cachedGuard(absRoots []string) (*pathguard.Guard, error) {
+	pluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))
+	key := pluginRoot + "\x00" + strings.Join(absRoots, "\x00")
 
-// ResolveDeepestAncestor resolves symlinks on target or, if target does not yet exist,
-// on the deepest existing ancestor directory and appends the remaining clean segments.
-func ResolveDeepestAncestor(p string) (string, error) {
-	if strings.ContainsRune(p, '\x00') {
-		return "", errors.New("path contains null byte")
+	guardCacheMu.Lock()
+	if g, ok := guardCache[key]; ok {
+		guardCacheMu.Unlock()
+		return g, nil
 	}
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return "", errors.New("path is empty")
-	}
-	abs, err := filepath.Abs(trimmed)
+	guardCacheMu.Unlock()
+
+	g, err := pathguard.New(pathguard.Config{
+		ExtraAllowedRoots: absRoots,
+		PluginRoot:        pluginRoot,
+	})
 	if err != nil {
-		return "", fmt.Errorf("resolve absolute path: %w", err)
-	}
-	abs = filepath.Clean(abs)
-
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved), nil
+		return nil, err
 	}
 
-	// Walk up until we find an existing ancestor, resolve symlinks on it, then re-join tail.
-	var tail []string
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs, nil
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			parts := append([]string{filepath.Clean(resolved)}, tail...)
-			return filepath.Clean(filepath.Join(parts...)), nil
-		}
+	guardCacheMu.Lock()
+	if len(guardCache) >= 32 {
+		clear(guardCache)
 	}
+	guardCache[key] = g
+	guardCacheMu.Unlock()
+	return g, nil
 }
 
 // DefaultAllowedRoots returns explicit safe root directories for local path operations,
@@ -93,12 +63,15 @@ func ResolveDeepestAncestor(p string) (string, error) {
 func DefaultAllowedRoots(extraRoots ...string) []string {
 	var roots []string
 	add := func(dir string) {
-		if strings.TrimSpace(dir) == "" {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
 			return
 		}
-		if resolved, err := ResolveDeepestAncestor(dir); err == nil && resolved != "" {
-			roots = append(roots, resolved)
+		abs, err := filepath.Abs(trimmed)
+		if err != nil {
+			return
 		}
+		roots = append(roots, filepath.Clean(abs))
 	}
 	for _, r := range extraRoots {
 		add(r)
@@ -113,82 +86,139 @@ func DefaultAllowedRoots(extraRoots ...string) []string {
 	return roots
 }
 
-// ValidateLocalPath verifies that target has no null bytes, resolves deepest-ancestor symlinks,
-// is not inside blocked OS system or credential directories, and is contained within allowedRoots.
-// Never pass empty allowedRoots; callers should pass explicit roots or DefaultAllowedRoots().
-func ValidateLocalPath(target string, allowedRoots []string) (string, error) {
+func validateLocalPath(rawPath string, allowedRoots []string, forWrite bool) (string, error) {
 	if len(allowedRoots) == 0 {
 		return "", errors.New("explicit allowed root directory is required")
 	}
-	if strings.ContainsRune(target, '\x00') {
+	if strings.ContainsRune(rawPath, '\x00') {
 		return "", errors.New("invalid path: contains null byte")
 	}
-	resolved, err := ResolveDeepestAncestor(target)
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", errors.New("path is empty")
+	}
+	absTarget, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("resolve absolute path: %w", err)
+	}
+
+	type rootPair struct {
+		raw      string
+		resolved string
+	}
+	var pairs []rootPair
+	var absRoots []string
+	for _, r := range allowedRoots {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if ar, err := filepath.Abs(r); err == nil {
+			rawClean := filepath.Clean(ar)
+			resolvedClean := rawClean
+			if resolved, err := filepath.EvalSymlinks(rawClean); err == nil {
+				resolvedClean = filepath.Clean(resolved)
+			}
+			pairs = append(pairs, rootPair{raw: rawClean, resolved: resolvedClean})
+			absRoots = append(absRoots, resolvedClean)
+		}
+	}
+	if len(absRoots) == 0 {
+		return "", errors.New("explicit allowed root directory is required")
+	}
+
+	if err := pathguard.EnsureConfined(absRoots, absTarget); err != nil {
+		return "", err
+	}
+
+	guard, err := cachedGuard(absRoots)
 	if err != nil {
 		return "", err
 	}
 
-	if err := checkBlockedLocations(resolved); err != nil {
-		return "", err
+	evalTarget := absTarget
+	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+		evalTarget = filepath.Clean(resolved)
 	}
 
-	for _, root := range allowedRoots {
-		cRoot, err := ResolveDeepestAncestor(root)
-		if err != nil || cRoot == "" {
+	var lastErr error
+	for _, pair := range pairs {
+		rel, err := filepath.Rel(pair.resolved, evalTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			rel, err = filepath.Rel(pair.raw, absTarget)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+		}
+		if rel == "." {
+			res, err := guard.ResolveRoot(pair.resolved)
+			if err == nil {
+				if forWrite {
+					if werr := guard.AssertNotPluginRoot(res); werr != nil {
+						return "", werr
+					}
+				}
+				return res, nil
+			}
+			lastErr = err
 			continue
 		}
-		if isStrictlyWithin(resolved, cRoot) {
-			return resolved, nil
+		var res string
+		if forWrite {
+			res, err = guard.ResolveWrite(pair.resolved, rel)
+		} else {
+			res, err = guard.ResolveRead(pair.resolved, rel)
 		}
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
 	}
-	return "", fmt.Errorf("path %q is outside allowed workspace roots", resolved)
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("path %q is outside allowed workspace roots", absTarget)
 }
 
-// ValidateRelativeChild ensures relPath is a clean relative path with no null bytes,
-// leading slash, or '..' traversal, and resolves inside rootDir without symlink escape.
-func ValidateRelativeChild(rootDir, relPath string) (string, error) {
+// ValidateLocalPath verifies that rawPath is safe to read and contained within allowedRoots.
+func ValidateLocalPath(rawPath string, allowedRoots []string) (string, error) {
+	return validateLocalPath(rawPath, allowedRoots, false)
+}
+
+// ValidateLocalWritePath verifies that rawPath is safe to write, contained within allowedRoots,
+// and never targets read-only PLUGIN_ROOT.
+func ValidateLocalWritePath(rawPath string, allowedRoots []string) (string, error) {
+	return validateLocalPath(rawPath, allowedRoots, true)
+}
+
+func validateRelativeChild(baseDir, relPath string, forWrite bool) (string, error) {
 	if strings.ContainsRune(relPath, '\x00') {
 		return "", errors.New("invalid relative path: contains null byte")
 	}
 	if strings.TrimSpace(relPath) == "" {
 		return "", errors.New("relative path is required")
 	}
-	if filepath.IsAbs(relPath) {
-		return "", fmt.Errorf("target path %q must be relative", relPath)
-	}
-	cleaned := filepath.Clean(relPath)
-	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path traversal is not allowed: %q", relPath)
-	}
-	joined := filepath.Join(rootDir, cleaned)
-	return ValidateLocalPath(joined, []string{rootDir})
-}
-
-func checkBlockedLocations(resolved string) error {
-	clean := filepath.Clean(resolved)
-	for _, sysDir := range blockedSystemPrefixes {
-		if isStrictlyWithin(clean, sysDir) {
-			return fmt.Errorf("access to system directory %q is blocked", sysDir)
-		}
-	}
-
-	parts := strings.Split(clean, string(filepath.Separator))
-	for i, seg := range parts {
-		lower := strings.ToLower(seg)
-		if blockedCredentialSegments[lower] {
-			return fmt.Errorf("access to credential path segment %q is blocked", seg)
-		}
-		if lower == ".config" && i+1 < len(parts) && strings.ToLower(parts[i+1]) == "gcloud" {
-			return errors.New("access to credential directory .config/gcloud is blocked")
-		}
-	}
-	return nil
-}
-
-func isStrictlyWithin(target, base string) bool {
-	rel, err := filepath.Rel(base, target)
+	absBase, err := filepath.Abs(strings.TrimSpace(baseDir))
 	if err != nil {
-		return false
+		return "", fmt.Errorf("resolve base directory: %w", err)
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	guard, err := cachedGuard([]string{absBase})
+	if err != nil {
+		return "", err
+	}
+	if forWrite {
+		return guard.ResolveWrite(absBase, relPath)
+	}
+	return guard.ResolveRead(absBase, relPath)
+}
+
+// ValidateRelativeChild ensures relPath is a clean relative read path inside baseDir without symlink escape.
+func ValidateRelativeChild(baseDir, relPath string) (string, error) {
+	return validateRelativeChild(baseDir, relPath, false)
+}
+
+// ValidateRelativeWriteChild ensures relPath is a clean relative write path inside baseDir
+// without symlink escape or PLUGIN_ROOT mutation.
+func ValidateRelativeWriteChild(baseDir, relPath string) (string, error) {
+	return validateRelativeChild(baseDir, relPath, true)
 }

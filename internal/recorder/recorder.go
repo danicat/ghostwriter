@@ -81,35 +81,42 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) detectBackend() {
-	// 1. Check explicit GHOSTWRITER_REC_PATH (set by bin/launch.mjs for versioned cacheDir helpers).
-	if envRec := strings.TrimSpace(os.Getenv("GHOSTWRITER_REC_PATH")); envRec != "" {
-		if info, err := os.Stat(envRec); err == nil && !info.IsDir() {
-			m.helperPath = envRec
+	if runtime.GOOS == "darwin" {
+		// 1. Check MCP_APP_KIT_COMPANIONS JSON map (set by @danicat/mcp-app-kit launcher).
+		if raw := strings.TrimSpace(os.Getenv("MCP_APP_KIT_COMPANIONS")); raw != "" {
+			var companions map[string]string
+			if err := json.Unmarshal([]byte(raw), &companions); err == nil {
+				if p := strings.TrimSpace(companions["ghostwriter-rec"]); p != "" {
+					if info, err := os.Stat(p); err == nil && !info.IsDir() {
+						m.helperPath = p
+						m.backendName = "avfoundation"
+						return
+					}
+				}
+			}
+		}
+		// 2. Check sibling ghostwriter-rec native helper (local dev builds in PLUGIN_ROOT/bin).
+		if exe, err := os.Executable(); err == nil {
+			candidate := filepath.Join(filepath.Dir(exe), "ghostwriter-rec")
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				m.helperPath = candidate
+				m.backendName = "avfoundation"
+				return
+			}
+		}
+		if p, err := exec.LookPath("ghostwriter-rec"); err == nil {
+			m.helperPath = p
 			m.backendName = "avfoundation"
 			return
 		}
 	}
-	// 2. Check sibling ghostwriter-rec native helper (local dev builds in PLUGIN_ROOT/bin).
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), "ghostwriter-rec")
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			m.helperPath = candidate
-			m.backendName = "avfoundation"
-			return
-		}
-	}
-	if p, err := exec.LookPath("ghostwriter-rec"); err == nil {
-		m.helperPath = p
-		m.backendName = "avfoundation"
-		return
-	}
-	// 2. Check ffmpeg.
+	// Check ffmpeg.
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		m.helperPath = p
 		m.backendName = "ffmpeg"
 		return
 	}
-	// 3. Check sox/rec.
+	// Check sox/rec.
 	if p, err := exec.LookPath("rec"); err == nil {
 		m.helperPath = p
 		m.backendName = "sox"

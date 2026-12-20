@@ -16,36 +16,43 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/danicat/ghostwriter/internal/mcpserver"
 	"github.com/danicat/ghostwriter/internal/recorder"
 	"github.com/danicat/ghostwriter/internal/story"
+	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func main() {
-	dataDir := flag.String("data_dir", "", "Persistent plugin data directory (defaults to $PLUGIN_DATA or OS user config dir)")
-	flag.Parse()
-
-	st, err := story.NewStore(*dataDir)
+	rt, err := stdio.Parse(stdio.Config{
+		Name:    "ghostwriter",
+		Version: "0.2.1",
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ghostwriter: failed to initialize story store: %v\n", err)
+		fmt.Fprintf(os.Stderr, "ghostwriter: %v\n", err)
+		os.Exit(1)
+	}
+	if rt.VersionOnly {
+		os.Exit(0)
+	}
+
+	st, err := story.NewStore(rt.DataDir)
+	if err != nil {
+		rt.Logger.Error("failed to initialize story store", "error", err)
 		os.Exit(1)
 	}
 
 	rec := recorder.NewManager()
 	srv := mcpserver.New(st, rec)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stdio.SignalContext(context.Background())
 	defer stop()
 
 	if err := srv.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil {
-		fmt.Fprintf(os.Stderr, "ghostwriter: mcp server stopped with error: %v\n", err)
+		rt.Logger.Error("mcp server stopped with error", "error", err)
 		os.Exit(1)
 	}
 }

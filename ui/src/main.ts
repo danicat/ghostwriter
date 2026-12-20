@@ -15,11 +15,17 @@
  */
 
 import './styles.css';
+import { App } from '@modelcontextprotocol/ext-apps';
 import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+  applyHostContext,
+  applyTheme,
+  attachDialogLightDismissFallback,
+  BindAbortedError,
+  BindTimeoutError,
+  formatConnectMessage,
+  generateBindToken,
+  waitForBindToken,
+} from '@danicat/mcp-app-kit-ui';
 import {
   BootstrapPayload,
   DirEntry,
@@ -48,7 +54,7 @@ import {
 } from './canvas';
 import { brandLogoSVG, icons } from './icons';
 
-const app = new App({ name: 'Ghostwriter', version: '0.2.0' }, {});
+const app = new App({ name: 'Ghostwriter', version: '0.2.1' }, {});
 
 let story: Story = {
   version: 1,
@@ -334,7 +340,10 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   const prevDir = story.folderPath;
   const sameStory = Boolean(hasLoadedStory && payload.story && payload.story.folderPath && payload.story.folderPath === prevDir);
   if (payload.story) {
-    connectAbortSeq++;
+    if (connectAbortController) {
+      connectAbortController.abort();
+      connectAbortController = null;
+    }
     connectInFlight = false;
     needsWorkspace = false;
     story = payload.story;
@@ -1018,74 +1027,73 @@ async function dispatchAgentMessage(envelope: string, successStatus: string): Pr
 }
 
 let connectInFlight = false;
-let connectAbortSeq = 0;
-
-function generateBindToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  throw new Error('Cryptographic random generator is unavailable');
-}
+let connectAbortController: AbortController | null = null;
 
 async function triggerConnectWorkspace(): Promise<void> {
   if (connectInFlight) return;
   let bindToken: string;
+  let envelope: string;
   try {
     bindToken = generateBindToken();
+    envelope = formatConnectMessage('Ghostwriter', 'open_ghostwriter', bindToken);
   } catch (err: any) {
     showStatus(`Could not connect workspace: ${err?.message || String(err)}.`, 6500);
     return;
   }
 
+  connectAbortController?.abort();
+  const abortController = new AbortController();
+  connectAbortController = abortController;
   connectInFlight = true;
-  const mySeq = ++connectAbortSeq;
   renderAll();
 
-  const envelope = [
-    '[Ghostwriter · Connect Workspace]',
-    `Open this conversation's active workspace in Ghostwriter by calling open_ghostwriter with the active workspace path and bind_token "${bindToken}".`,
-  ].join('\n');
   const sent = await dispatchAgentMessage(envelope, 'Connecting active workspace…');
   if (!sent) {
-    if (mySeq === connectAbortSeq) {
+    if (connectAbortController === abortController) {
+      connectAbortController = null;
       connectInFlight = false;
       renderAll();
     }
     return;
   }
 
-  for (let burst = 0; burst < 4; burst++) {
-    if (mySeq !== connectAbortSeq || !needsWorkspace) return;
-    try {
-      const res = await callTool<BootstrapPayload & { bound?: boolean }>('app_claim_workspace_bind', {
-        bind_token: bindToken,
-        wait_ms: 12000,
-      });
-      if (mySeq !== connectAbortSeq || !needsWorkspace) return;
-      if (res?.bound && res.story) {
-        connectInFlight = false;
-        applyBootstrap(res);
-        showStatus(`Connected to ${workspaceInfo.label}.`);
-        return;
-      }
-    } catch (err: any) {
-      if (mySeq !== connectAbortSeq || !needsWorkspace) return;
-      connectInFlight = false;
-      renderAll();
-      showStatus(`Could not connect workspace: ${err?.message || String(err)}. Click Connect Workspace to retry or open the tool card in chat.`, 6500);
+  try {
+    const payload = await waitForBindToken<BootstrapPayload>({
+      token: bindToken,
+      burstMs: 12000,
+      maxWaitMs: 60000,
+      signal: abortController.signal,
+      callWaitTool: async ({ bind_token, timeout_ms }) => {
+        const res = await callTool<BootstrapPayload & { bound?: boolean }>('app_claim_workspace_bind', {
+          bind_token,
+          timeout_ms,
+        });
+        if (res?.bound && res.story) {
+          return { status: 'bound', payload: res };
+        }
+        return { status: 'pending' };
+      },
+    });
+    if (abortController.signal.aborted || !needsWorkspace) return;
+    connectAbortController = null;
+    connectInFlight = false;
+    applyBootstrap(payload);
+    showStatus(`Connected to ${workspaceInfo.label}.`);
+  } catch (err: any) {
+    if (connectAbortController === abortController) {
+      connectAbortController = null;
+    }
+    if (err instanceof BindAbortedError || abortController.signal.aborted || !needsWorkspace) {
       return;
     }
+    connectInFlight = false;
+    renderAll();
+    if (err instanceof BindTimeoutError) {
+      showStatus('Workspace connection timed out. Click Connect Workspace to retry or open the tool card in chat.', 6500);
+      return;
+    }
+    showStatus(`Could not connect workspace: ${err?.message || String(err)}. Click Connect Workspace to retry or open the tool card in chat.`, 6500);
   }
-
-  if (mySeq !== connectAbortSeq || !needsWorkspace) return;
-  connectInFlight = false;
-  renderAll();
-  showStatus('Workspace connection timed out. Click Connect Workspace to retry or open the tool card in chat.', 6500);
 }
 
 async function triggerResearchForNode(node: StoryNode): Promise<void> {
@@ -2771,15 +2779,7 @@ async function openSettingsDialog(): Promise<void> {
     dlg.setAttribute('aria-labelledby', 'settings-title');
     document.body.appendChild(dlg);
 
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      dlg.addEventListener('click', (event) => {
-        if (event.target !== dlg) return;
-        const rect = dlg!.getBoundingClientRect();
-        const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
-          rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
-        if (!inside) dlg!.close();
-      });
-    }
+    attachDialogLightDismissFallback(dlg);
   }
 
   const renderSettingsContent = (): void => {
@@ -3386,13 +3386,7 @@ app.ontoolresult = (result) => {
 
 app.onhostcontextchanged = (ctx) => {
   refreshHostCapabilities();
-  if (ctx.theme) {
-    applyDocumentTheme(ctx.theme);
-    document.documentElement.dataset.theme = ctx.theme;
-  }
-  if (ctx.styles?.variables) {
-    applyHostStyleVariables(ctx.styles.variables);
-  }
+  applyHostContext(ctx);
   renderZone4();
 };
 
@@ -3404,12 +3398,10 @@ async function init(): Promise<void> {
     refreshHostCapabilities();
 
     const ctx = app.getHostContext();
-    if (ctx?.theme) {
-      applyDocumentTheme(ctx.theme);
-      document.documentElement.dataset.theme = ctx.theme;
-    }
-    if (ctx?.styles?.variables) {
-      applyHostStyleVariables(ctx.styles.variables);
+    if (ctx) {
+      applyHostContext(ctx);
+    } else if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     }
     renderZone4();
 

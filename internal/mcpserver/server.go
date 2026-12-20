@@ -26,47 +26,45 @@ import (
 
 	"github.com/danicat/ghostwriter/internal/recorder"
 	"github.com/danicat/ghostwriter/internal/story"
+	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
 	AppResourceURI = "ui://ghostwriter/app.html"
-	AppMIMEType    = "text/html;profile=mcp-app"
+	AppMIMEType    = mcpui.AppResourceMIME
 )
 
 type pendingBind struct {
 	storyDir  string
 	workspace string
-	expiresAt time.Time
 }
 
 // Server wires the Ghostwriter story store and local mic recorder to MCP tools and resources.
 // It keeps zero process-global active-workspace state so multiple workspaces or linked worktrees
 // open side-by-side never cross-contaminate.
 type Server struct {
-	mcpServer    *mcp.Server
-	store        *story.Store
-	rec          *recorder.Manager
-	storyMu      sync.Mutex // serializes read-modify-write on story.json
-	bindMu       sync.Mutex
-	pendingBinds map[string]pendingBind      // ephemeral one-time tokens for Connect Workspace handshake
-	bindWaiters  map[string]chan pendingBind // instant wakeup channels for waiting app_claim_workspace_bind calls
+	mcpServer *mcp.Server
+	store     *story.Store
+	rec       *recorder.Manager
+	storyMu   sync.Mutex // serializes read-modify-write on story.json
+	binds     *bind.Store[pendingBind]
 }
 
 // New creates a configured Ghostwriter MCP server.
 func New(st *story.Store, rec *recorder.Manager) *Server {
 	s := &Server{
-		store:        st,
-		rec:          rec,
-		pendingBinds: map[string]pendingBind{},
-		bindWaiters:  map[string]chan pendingBind{},
+		store: st,
+		rec:   rec,
+		binds: bind.NewStore[pendingBind](bind.Options{}),
 	}
 	// Never preload a previous project's story/workspace globally at startup;
 	// each session resolves its own workspace cleanly.
 
 	s.mcpServer = mcp.NewServer(&mcp.Implementation{
 		Name:    "ghostwriter",
-		Version: "0.2.0",
+		Version: "0.2.1",
 	}, nil)
 
 	s.registerResource()
@@ -81,56 +79,23 @@ func (s *Server) MCP() *mcp.Server {
 }
 
 func (s *Server) registerResource() {
-	s.mcpServer.AddResource(&mcp.Resource{
-		URI:         AppResourceURI,
-		Name:        "Ghostwriter Story Canvas",
-		Title:       "Ghostwriter",
-		Description: "Sacred Timeline and multimodal mind-map canvas for building narratives.",
-		MIMEType:    AppMIMEType,
-		Meta: mcp.Meta{
-			"ui": map[string]any{
-				"prefersBorder": false,
-			},
+	if err := mcpui.AddUIResourceFunc(
+		s.mcpServer,
+		AppResourceURI,
+		"Ghostwriter Story Canvas",
+		func(_ context.Context) ([]byte, error) {
+			html, err := LoadAppHTML()
+			if err != nil {
+				return nil, fmt.Errorf("load Ghostwriter UI HTML: %w", err)
+			}
+			return []byte(html), nil
 		},
-	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		html, err := LoadAppHTML()
-		if err != nil {
-			return nil, fmt.Errorf("load Ghostwriter UI HTML: %w", err)
-		}
-		return &mcp.ReadResourceResult{
-			Contents: []*mcp.ResourceContents{
-				{
-					URI:      AppResourceURI,
-					MIMEType: AppMIMEType,
-					Text:     html,
-					Meta: mcp.Meta{
-						"ui": map[string]any{
-							"prefersBorder": false,
-						},
-					},
-				},
-			},
-		}, nil
-	})
-}
-
-// requireUIClient gates sensitive visibility:["app"] tools on the client advertising
-// io.modelcontextprotocol/ui during initialize (since CLI clients like agy ignore visibility).
-func requireUIClient(req *mcp.CallToolRequest) error {
-	if req == nil || req.Session == nil {
-		return errors.New("app-only tool requires an active MCP UI client session")
+		mcpui.ResourceMetaOptions{
+			PrefersBorder: mcpui.Bool(false),
+		},
+	); err != nil {
+		panic(fmt.Sprintf("ghostwriter: register UI resource: %v", err))
 	}
-	params := req.Session.InitializeParams()
-	if params == nil || params.Capabilities == nil {
-		return errors.New("app-only tool requires client capability io.modelcontextprotocol/ui")
-	}
-	if _, ok := params.Capabilities.Extensions["io.modelcontextprotocol/ui"]; ok {
-		return nil
-	}
-	if _, ok := params.Capabilities.Experimental["io.modelcontextprotocol/ui"]; ok {
-		return nil
-	}
-	return errors.New("app-only tool blocked: client did not advertise io.modelcontextprotocol/ui")
 }
 
 func (s *Server) resolveWorkspaceForCall(explicitWorkspace, explicitStoryDir string) story.WorkspaceInfo {
@@ -144,7 +109,7 @@ func (s *Server) resolveWorkspaceForCall(explicitWorkspace, explicitStoryDir str
 	return story.ResolveWorkspace("")
 }
 
-func (s *Server) resolveOrCreateActiveStory(ctx context.Context, req *mcp.CallToolRequest, storyDir, workspace string) (*story.Story, story.WorkspaceInfo, error) {
+func (s *Server) resolveOrCreateActiveStory(storyDir, workspace string) (*story.Story, story.WorkspaceInfo, error) {
 	ws := s.resolveWorkspaceForCall(workspace, storyDir)
 
 	if strings.TrimSpace(storyDir) != "" {
@@ -223,12 +188,6 @@ func (s *Server) buildBootstrapPayload(st *story.Story, ws story.WorkspaceInfo) 
 	}
 }
 
-func textResult(summary string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: summary}},
-	}
-}
-
 func (s *Server) registerModelTools() {
 	// 1. open_ghostwriter (aux_pane entrypoint)
 	type openInput struct {
@@ -236,39 +195,52 @@ func (s *Server) registerModelTools() {
 		Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory for creating and discovering stories."`
 		BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use handshake token from a [Ghostwriter · Connect Workspace] message so an already-open unbound pane transitions in place."`
 	}
+	openMeta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+		ResourceURI: AppResourceURI,
+		Entrypoints: []mcpui.Entrypoint{
+			{
+				Type:                 "aux_pane",
+				Title:                "Ghostwriter",
+				HideFloatingComposer: true,
+			},
+		},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("ghostwriter: build open_ghostwriter metadata: %v", err))
+	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "open_ghostwriter",
 		Title:       "Ghostwriter",
 		Description: "Open or refresh the Ghostwriter Sacred Timeline and mind-map canvas in the side pane. Pass workspace (or story_dir) to bind to a project, or call with empty {} to open in unbound Connect Workspace mode.",
-		Meta: mcp.Meta{
-			"ui": map[string]any{"resourceUri": AppResourceURI},
-			"com.google.antigravity/ui": map[string]any{
-				"entrypoints": []map[string]any{
-					{"type": "aux_pane", "title": "Ghostwriter", "hideFloatingComposer": true},
-				},
-			},
-		},
+		Meta:        openMeta,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, any, error) {
 		tok := strings.TrimSpace(in.BindToken)
-		if tok != "" && !isValidBindToken(tok) {
-			return nil, nil, errors.New("invalid bind_token: must be 16-128 characters from [A-Za-z0-9_-]")
+		if tok != "" {
+			if err := bind.ValidateToken(tok); err != nil {
+				return nil, nil, err
+			}
 		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		ws := s.resolveWorkspaceForCall(in.Workspace, in.StoryDir)
 		if strings.TrimSpace(in.StoryDir) == "" && ws.RootDir == "" {
-			return textResult("Ghostwriter opened unbound. Click Connect Workspace in the pane or call open_ghostwriter with this conversation's active workspace path."), s.buildBootstrapPayload(nil, ws), nil
+			return mcpui.StructuredResult[any]("Ghostwriter opened unbound. Click Connect Workspace in the pane or call open_ghostwriter with this conversation's active workspace path.", s.buildBootstrapPayload(nil, ws))
 		}
-		st, ws, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, in.Workspace)
+		st, ws, err := s.resolveOrCreateActiveStory(in.StoryDir, in.Workspace)
 		if err != nil {
 			return nil, nil, err
 		}
 		if tok != "" {
-			s.fulfillBindToken(tok, st.FolderPath, ws.RootDir, time.Now())
+			if err := s.binds.Fulfill(tok, pendingBind{
+				storyDir:  st.FolderPath,
+				workspace: ws.RootDir,
+			}); err != nil {
+				return nil, nil, err
+			}
 		}
 		summary := fmt.Sprintf("Opened Ghostwriter story %q (%s, workspace: %s, rev %d) with %d timelines, %d nodes, %d edges, and %d clusters.",
 			st.Title, st.FolderPath, ws.Label, st.Revision, len(st.Timelines), len(st.Nodes), len(st.Edges), len(st.Clusters))
-		return textResult(summary), s.buildBootstrapPayload(st, ws), nil
+		return mcpui.StructuredResult[any](summary, s.buildBootstrapPayload(st, ws))
 	})
 
 	// 2. get_story_graph
@@ -282,12 +254,12 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in graphInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
 		raw, _ := json.MarshalIndent(st, "", "  ")
-		return textResult(string(raw)), st, nil
+		return mcpui.StructuredResult[any](string(raw), st)
 	})
 
 	// 3. update_story_meta
@@ -305,7 +277,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateMetaInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, ws, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, ws, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -326,7 +298,7 @@ func (s *Server) registerModelTools() {
 		}
 		s.rememberActive(st.FolderPath, ws)
 		msg := fmt.Sprintf("Updated story %q (%s, rev %d, skills: %v).", st.Title, st.FolderPath, st.Revision, st.Skills)
-		return textResult(msg), map[string]any{"story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"story": st})
 	})
 
 	// 4. add_story_node
@@ -353,7 +325,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in addNodeInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -424,7 +396,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Added %s node %q (%s) to story %q (rev %d).", node.Kind, node.Title, node.ID, st.Title, st.Revision)
-		return textResult(msg), map[string]any{"node": node, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"node": node, "story": st})
 	})
 
 	// 5. update_story_node
@@ -452,7 +424,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateNodeInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -517,7 +489,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Updated node %q (%s, rev %d).", n.Title, n.ID, st.Revision)
-		return textResult(msg), map[string]any{"node": *n, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"node": *n, "story": st})
 	})
 
 	// 6. delete_story_node
@@ -532,7 +504,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in deleteNodeInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -561,7 +533,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Deleted node %s (rev %d).", in.NodeID, st.Revision)
-		return textResult(msg), map[string]any{"deletedNodeId": in.NodeID, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"deletedNodeId": in.NodeID, "story": st})
 	})
 
 	// 7. add_story_branch
@@ -582,7 +554,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in addBranchInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -621,7 +593,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Forked branch %q (%s) from %s at %.0f%% (rev %d).", br.Title, br.ID, br.ParentID, br.ForkT, st.Revision)
-		return textResult(msg), map[string]any{"branch": br, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"branch": br, "story": st})
 	})
 
 	// 8. update_story_timeline
@@ -648,7 +620,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateTimelineInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -711,7 +683,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Updated timeline %q (%s, rev %d).", tl.Title, tl.ID, st.Revision)
-		return textResult(msg), map[string]any{"timeline": *tl, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"timeline": *tl, "story": st})
 	})
 
 	// 9. delete_story_branch
@@ -729,7 +701,7 @@ func (s *Server) registerModelTools() {
 		if in.TimelineID == "main" {
 			return nil, nil, errors.New("cannot delete the main Sacred Timeline")
 		}
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -760,7 +732,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Deleted branch %s (rev %d).", in.TimelineID, st.Revision)
-		return textResult(msg), map[string]any{"deletedTimelineId": in.TimelineID, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"deletedTimelineId": in.TimelineID, "story": st})
 	})
 
 	// 10. connect_story_nodes
@@ -779,7 +751,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in connectInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -813,7 +785,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Connected %s and %s (%s, rev %d).", edge.SourceID, edge.TargetID, edge.Direction, st.Revision)
-		return textResult(msg), map[string]any{"edge": edge, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"edge": edge, "story": st})
 	})
 
 	// 11. update_story_edge
@@ -831,7 +803,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateEdgeInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -867,7 +839,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Updated edge %s (rev %d).", e.ID, st.Revision)
-		return textResult(msg), map[string]any{"edge": *e, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"edge": *e, "story": st})
 	})
 
 	// 12. delete_story_edge
@@ -882,7 +854,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in deleteEdgeInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -903,7 +875,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Deleted edge %s (rev %d).", in.EdgeID, st.Revision)
-		return textResult(msg), map[string]any{"deletedEdgeId": in.EdgeID, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"deletedEdgeId": in.EdgeID, "story": st})
 	})
 
 	// 13. add_story_cluster
@@ -923,7 +895,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in clusterInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -963,7 +935,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Created cluster %q (%s, rev %d).", cl.Title, cl.ID, st.Revision)
-		return textResult(msg), map[string]any{"cluster": cl, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"cluster": cl, "story": st})
 	})
 
 	// 14. update_story_cluster
@@ -987,7 +959,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateClusterInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1048,7 +1020,7 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Updated cluster %q (%s, rev %d).", cl.Title, cl.ID, st.Revision)
-		return textResult(msg), map[string]any{"cluster": *cl, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"cluster": *cl, "story": st})
 	})
 
 	// 15. delete_story_cluster
@@ -1063,7 +1035,7 @@ func (s *Server) registerModelTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in deleteClusterInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, _, err := s.resolveOrCreateActiveStory(ctx, req, in.StoryDir, "")
+		st, _, err := s.resolveOrCreateActiveStory(in.StoryDir, "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1097,36 +1069,34 @@ func (s *Server) registerModelTools() {
 			return nil, nil, err
 		}
 		msg := fmt.Sprintf("Deleted cluster %s (rev %d).", in.ClusterID, st.Revision)
-		return textResult(msg), map[string]any{"deletedClusterId": in.ClusterID, "story": st}, nil
+		return mcpui.StructuredResult[any](msg, map[string]any{"deletedClusterId": in.ClusterID, "story": st})
 	})
 }
 
 func (s *Server) registerAppTools() {
-	appOnly := mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}
-
 	// app_claim_workspace_bind (single-use bind_token rendezvous for Connect Workspace)
 	type claimBindInput struct {
 		BindToken string `json:"bind_token"`
-		WaitMs    int    `json:"wait_ms,omitempty"`
+		TimeoutMs int    `json:"timeout_ms,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_claim_workspace_bind",
 		Description: "Claim a single-use Connect Workspace bind_token created by open_ghostwriter.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in claimBindInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		tok := strings.TrimSpace(in.BindToken)
-		if !isValidBindToken(tok) {
-			return nil, nil, errors.New("invalid bind_token: must be 16-128 characters from [A-Za-z0-9_-]")
+		timeoutMs := in.TimeoutMs
+		if timeoutMs <= 0 {
+			timeoutMs = 12000
 		}
-		b, ok, err := s.claimBindToken(ctx, tok, in.WaitMs)
+		b, ok, err := s.binds.Wait(ctx, tok, time.Duration(timeoutMs)*time.Millisecond)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !ok || time.Now().After(b.expiresAt) {
-			return textResult("Pending."), map[string]any{"bound": false}, nil
+		if !ok {
+			return mcpui.StructuredResult[any]("Pending.", map[string]any{
+				"status": "timeout",
+				"bound":  false,
+			})
 		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
@@ -1136,8 +1106,10 @@ func (s *Server) registerAppTools() {
 		}
 		ws := story.ResolveWorkspace(b.workspace)
 		payload := s.buildBootstrapPayload(st, ws)
+		payload["status"] = "bound"
 		payload["bound"] = true
-		return textResult("Bound workspace."), payload, nil
+		payload["workspace"] = ws.RootDir
+		return mcpui.StructuredResult[any]("Bound workspace.", payload)
 	})
 
 	// app_save_story (merge-safe against concurrent agent edits; supports authoritative replace for undo/redo)
@@ -1150,14 +1122,10 @@ func (s *Server) registerAppTools() {
 		DeletedTimelineIDs []string    `json:"deletedTimelineIds,omitempty"`
 		DeletedClusterIDs  []string    `json:"deletedClusterIds,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_save_story",
 		Description: "Persist the updated story graph to story.json, merging any concurrent agent additions.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in saveInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 
@@ -1180,7 +1148,7 @@ func (s *Server) registerAppTools() {
 		}
 		ws := s.resolveWorkspaceForCall("", st.FolderPath)
 		s.rememberActive(st.FolderPath, ws)
-		return textResult("Saved story."), map[string]any{"story": st, "merged": merged}, nil
+		return mcpui.StructuredResult[any]("Saved story.", map[string]any{"story": st, "merged": merged})
 	})
 
 	// app_sync_story (lightweight live refresh check for external/agent canvas mutations)
@@ -1189,18 +1157,14 @@ func (s *Server) registerAppTools() {
 		Revision  int    `json:"revision"`
 		UpdatedAt string `json:"updatedAt,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_sync_story",
 		Description: "Return the latest story from disk only if its revision or timestamp is newer than the UI state.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in syncInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		if strings.TrimSpace(in.StoryDir) == "" {
-			return textResult("No story."), map[string]any{"changed": false}, nil
+			return mcpui.StructuredResult[any]("No story.", map[string]any{"changed": false})
 		}
 		canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
 		if err != nil {
@@ -1211,33 +1175,29 @@ func (s *Server) registerAppTools() {
 			return nil, nil, err
 		}
 		if disk.Revision > in.Revision || (disk.Revision == in.Revision && in.UpdatedAt != "" && disk.UpdatedAt > in.UpdatedAt) {
-			return textResult("Story updated."), map[string]any{"changed": true, "story": disk}, nil
+			return mcpui.StructuredResult[any]("Story updated.", map[string]any{"changed": true, "story": disk})
 		}
-		return textResult("Up to date."), map[string]any{"changed": false}, nil
+		return mcpui.StructuredResult[any]("Up to date.", map[string]any{"changed": false})
 	})
 
 	// app_list_stories
 	type listInput struct {
 		Workspace string `json:"workspace,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_list_stories",
 		Description: "List Ghostwriter stories in the workspace.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		ws := s.resolveWorkspaceForCall(in.Workspace, "")
 		stories, err := s.store.ListStories(ws.RootDir)
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Listed stories."), map[string]any{
+		return mcpui.StructuredResult[any]("Listed stories.", map[string]any{
 			"stories":       stories,
 			"workspaceDir":  ws.RootDir,
 			"workspaceInfo": ws,
-		}, nil
+		})
 	})
 
 	// app_create_story
@@ -1246,14 +1206,10 @@ func (s *Server) registerAppTools() {
 		Title       string `json:"title"`
 		Description string `json:"description,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_create_story",
 		Description: "Create a new portable *.ghostwriter story bundle.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		ws := s.resolveWorkspaceForCall(in.BaseDir, "")
@@ -1265,21 +1221,17 @@ func (s *Server) registerAppTools() {
 			return nil, nil, err
 		}
 		s.rememberActive(st.FolderPath, ws)
-		return textResult("Created story."), s.buildBootstrapPayload(st, ws), nil
+		return mcpui.StructuredResult[any]("Created story.", s.buildBootstrapPayload(st, ws))
 	})
 
 	// app_load_story
 	type loadInput struct {
 		StoryDir string `json:"storyDir"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_load_story",
 		Description: "Load a *.ghostwriter story bundle.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in loadInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		st, err := s.store.LoadStory(in.StoryDir)
@@ -1288,21 +1240,17 @@ func (s *Server) registerAppTools() {
 		}
 		ws := s.resolveWorkspaceForCall("", st.FolderPath)
 		s.rememberActive(st.FolderPath, ws)
-		return textResult("Loaded story."), s.buildBootstrapPayload(st, ws), nil
+		return mcpui.StructuredResult[any]("Loaded story.", s.buildBootstrapPayload(st, ws))
 	})
 
 	// app_browse_dir
 	type browseInput struct {
 		Dir string `json:"dir,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_browse_dir",
 		Description: "Browse local directories and files for the picker drawer.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in browseInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		absDir, entries, err := s.store.BrowseDirectory(in.Dir)
 		if err != nil {
 			return nil, nil, err
@@ -1311,11 +1259,11 @@ func (s *Server) registerAppTools() {
 		if parent == absDir {
 			parent = ""
 		}
-		return textResult("Listed directory."), map[string]any{
+		return mcpui.StructuredResult[any]("Listed directory.", map[string]any{
 			"dir":     absDir,
 			"parent":  parent,
 			"entries": entries,
-		}, nil
+		})
 	})
 
 	// app_import_file
@@ -1323,26 +1271,22 @@ func (s *Server) registerAppTools() {
 		StoryDir string `json:"storyDir"`
 		SrcPath  string `json:"srcPath"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_import_file",
 		Description: "Copy a local file into the story assets directory.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in importFileInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		rel, abs, mimeType, size, kind, err := s.store.ImportFileAsset(in.StoryDir, in.SrcPath)
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Imported file."), map[string]any{
+		return mcpui.StructuredResult[any]("Imported file.", map[string]any{
 			"relPath":   rel,
 			"absPath":   abs,
 			"mimeType":  mimeType,
 			"sizeBytes": size,
 			"kind":      kind,
 			"title":     filepath.Base(in.SrcPath),
-		}, nil
+		})
 	})
 
 	// app_import_base64
@@ -1352,26 +1296,22 @@ func (s *Server) registerAppTools() {
 		MimeType string `json:"mimeType,omitempty"`
 		Data     string `json:"data"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_import_base64",
 		Description: "Save a dropped base64 file into the story assets directory.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in importB64Input) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		rel, abs, mimeType, size, kind, err := s.store.ImportBase64Asset(in.StoryDir, in.Filename, in.MimeType, in.Data)
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Imported dropped file."), map[string]any{
+		return mcpui.StructuredResult[any]("Imported dropped file.", map[string]any{
 			"relPath":   rel,
 			"absPath":   abs,
 			"mimeType":  mimeType,
 			"sizeBytes": size,
 			"kind":      kind,
 			"title":     filepath.Base(in.Filename),
-		}, nil
+		})
 	})
 
 	// app_export_image (save high-res rendered timeline PNG into the story folder)
@@ -1380,14 +1320,10 @@ func (s *Server) registerAppTools() {
 		Filename string `json:"filename,omitempty"`
 		Data     string `json:"data"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_export_image",
 		Description: "Save a high-resolution PNG export of the Sacred Timeline canvas into the story folder.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in exportImageInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		if strings.TrimSpace(in.Data) == "" {
 			return nil, nil, errors.New("exported PNG data is empty")
 		}
@@ -1402,11 +1338,11 @@ func (s *Server) registerAppTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Exported timeline PNG."), map[string]any{
+		return mcpui.StructuredResult[any]("Exported timeline PNG.", map[string]any{
 			"absPath":   targetPath,
 			"filename":  name,
 			"sizeBytes": size,
-		}, nil
+		})
 	})
 
 	// app_read_asset_preview (up to 12 MiB so images, audio, and short videos preview inline)
@@ -1415,19 +1351,15 @@ func (s *Server) registerAppTools() {
 		RelPath  string `json:"relPath"`
 		MimeType string `json:"mimeType,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_read_asset_preview",
 		Description: "Read a local asset as a data URI for inline image, audio, or short video preview.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in previewInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		uri, err := s.store.ReadAssetDataURI(in.StoryDir, in.RelPath, in.MimeType, 12*1024*1024)
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Loaded preview."), map[string]any{"dataUri": uri}, nil
+		return mcpui.TextResult("Loaded preview."), map[string]any{"dataUri": uri}, nil
 	})
 
 	// app_record_start
@@ -1435,15 +1367,11 @@ func (s *Server) registerAppTools() {
 		StoryDir string `json:"storyDir"`
 		DeviceID string `json:"deviceId,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_record_start",
 		Description: "Start server-side local microphone recording into the story assets folder.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in recStartInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
+		canonDir, err := story.ValidateLocalWritePath(in.StoryDir, story.DefaultAllowedRoots())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1454,39 +1382,31 @@ func (s *Server) registerAppTools() {
 		if err := s.rec.Start(canonDir, deviceID); err != nil {
 			return nil, nil, err
 		}
-		return textResult("Recording started."), map[string]any{"recorder": s.rec.Status()}, nil
+		return mcpui.StructuredResult[any]("Recording started.", map[string]any{"recorder": s.rec.Status()})
 	})
 
 	// app_record_stop
 	type emptyInput struct{}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_record_stop",
 		Description: "Stop server-side local microphone recording and return the saved audio asset.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		res, err := s.rec.Stop()
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Recording saved."), map[string]any{
+		return mcpui.StructuredResult[any]("Recording saved.", map[string]any{
 			"result":   res,
 			"recorder": s.rec.Status(),
-		}, nil
+		})
 	})
 
 	// app_record_status
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_record_status",
 		Description: "Check local microphone recorder availability and active session status.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		return textResult("Recorder status."), map[string]any{"recorder": s.rec.Status()}, nil
+		return mcpui.StructuredResult[any]("Recorder status.", map[string]any{"recorder": s.rec.Status()})
 	})
 
 	// app_materialise
@@ -1499,14 +1419,10 @@ func (s *Server) registerAppTools() {
 		OutputPath   string      `json:"outputPath,omitempty"`
 		Skills       []string    `json:"skills,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_materialise",
 		Description: "Save the story graph and write materialise.json for handoff to the main Antigravity agent.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in matInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
 		st := in.Story
@@ -1533,42 +1449,34 @@ func (s *Server) registerAppTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("Materialise manifest written."), map[string]any{
+		return mcpui.StructuredResult[any]("Materialise manifest written.", map[string]any{
 			"story":        st,
 			"manifestPath": manifestPath,
 			"manifest":     manifest,
-		}, nil
+		})
 	})
 
 	// app_list_skills
 	type listSkillsInput struct {
 		Workspace string `json:"workspace,omitempty"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_list_skills",
 		Description: "Discover installed user, plugin, and workspace Agent Skills.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in listSkillsInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
-		return textResult("Listed skills."), map[string]any{
+		return mcpui.StructuredResult[any]("Listed skills.", map[string]any{
 			"skills": s.store.DiscoverSkills(in.Workspace),
-		}, nil
+		})
 	})
 
 	// app_save_preferences
 	type prefsInput struct {
 		Preferences story.Preferences `json:"preferences"`
 	}
-	mcp.AddTool(s.mcpServer, &mcp.Tool{
+	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_save_preferences",
 		Description: "Persist local Ghostwriter UI preferences.",
-		Meta:        appOnly,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in prefsInput) (*mcp.CallToolResult, any, error) {
-		if err := requireUIClient(req); err != nil {
-			return nil, nil, err
-		}
 		existing := s.store.LoadPreferences()
 		existing.DefaultFormat = in.Preferences.DefaultFormat
 		existing.MicrophoneID = strings.TrimSpace(in.Preferences.MicrophoneID)
@@ -1577,7 +1485,7 @@ func (s *Server) registerAppTools() {
 		if err := s.store.SavePreferences(existing); err != nil {
 			return nil, nil, err
 		}
-		return textResult("Preferences saved."), map[string]any{"preferences": existing}, nil
+		return mcpui.StructuredResult[any]("Preferences saved.", map[string]any{"preferences": existing})
 	})
 }
 
@@ -1616,116 +1524,6 @@ func dedupeStrings(in []string) []string {
 		out = append(out, clean)
 	}
 	return out
-}
-
-func isValidBindToken(tok string) bool {
-	if len(tok) < 16 || len(tok) > 128 {
-		return false
-	}
-	for i := 0; i < len(tok); i++ {
-		c := tok[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-func (s *Server) fulfillBindToken(tok, storyDir, workspace string, now time.Time) {
-	entry := pendingBind{
-		storyDir:  storyDir,
-		workspace: workspace,
-		expiresAt: now.Add(60 * time.Second),
-	}
-	s.bindMu.Lock()
-	defer s.bindMu.Unlock()
-
-	if ch, waiting := s.bindWaiters[tok]; waiting {
-		delete(s.bindWaiters, tok)
-		ch <- entry
-		return
-	}
-
-	for k, v := range s.pendingBinds {
-		if now.After(v.expiresAt) {
-			delete(s.pendingBinds, k)
-		}
-	}
-	// Cap ephemeral map at 64 entries, evicting earliest-expiring entries first.
-	for len(s.pendingBinds) >= 64 {
-		var oldestKey string
-		var oldestExp time.Time
-		first := true
-		for k, v := range s.pendingBinds {
-			if first || v.expiresAt.Before(oldestExp) {
-				oldestKey = k
-				oldestExp = v.expiresAt
-				first = false
-			}
-		}
-		if first {
-			break
-		}
-		delete(s.pendingBinds, oldestKey)
-	}
-	s.pendingBinds[tok] = entry
-}
-
-func (s *Server) claimBindToken(ctx context.Context, tok string, waitMs int) (pendingBind, bool, error) {
-	if waitMs < 0 {
-		waitMs = 0
-	}
-	if waitMs > 15000 {
-		waitMs = 15000
-	}
-
-	s.bindMu.Lock()
-	if b, ok := s.pendingBinds[tok]; ok {
-		delete(s.pendingBinds, tok)
-		s.bindMu.Unlock()
-		return b, true, nil
-	}
-	if waitMs == 0 {
-		s.bindMu.Unlock()
-		return pendingBind{}, false, nil
-	}
-
-	ch := make(chan pendingBind, 1)
-	s.bindWaiters[tok] = ch
-	s.bindMu.Unlock()
-
-	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-	defer timer.Stop()
-
-	var b pendingBind
-	var ok bool
-	select {
-	case b = <-ch:
-		ok = true
-	case <-timer.C:
-		ok = false
-	case <-ctx.Done():
-		ok = false
-	}
-
-	s.bindMu.Lock()
-	if cur, exists := s.bindWaiters[tok]; exists && cur == ch {
-		delete(s.bindWaiters, tok)
-	}
-	if !ok {
-		select {
-		case b = <-ch:
-			ok = true
-		default:
-		}
-	}
-	s.bindMu.Unlock()
-
-	if !ok && ctx.Err() != nil {
-		return pendingBind{}, false, ctx.Err()
-	}
-	return b, ok, nil
 }
 
 func clamp(v, lo, hi float64) float64 {

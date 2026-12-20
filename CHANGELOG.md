@@ -2,6 +2,16 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.2.1] - 2026-12-20
+
+### Changed
+- **Adopted `mcp-app-kit` `v0.1.1` and `@danicat/mcp-app-kit-ui` `v0.1.1`**: Migrated stdio framing, path containment, Git worktree discovery, workspace bind-token rendezvous, MCP UI helpers, theme/dialog primitives, and canonical `bin/launch.mjs` (`bin/launch.config.json`) onto the shared Cat-Verse kit.
+- **Reusable CI & canonical release naming**: Adopted `danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.1.1` and canonical `ghostwriter-v<version>-<os>-<arch>` / `ghostwriter-rec-v<version>-<os>-<arch>` release assets with a non-macOS `cmd/ghostwriter-rec` stub.
+
+### Fixed
+- **Read-only `PLUGIN_ROOT` write protection & atomic writes**: Cached a shared `*pathguard.Guard`, enforced `ResolveWrite` / `AssertNotPluginRoot` across all write paths, and switched base64 asset and materialise manifest writes to `pathguard.WriteFileAtomic`.
+- **Fail-fast macOS install**: `scripts/install.sh` now fails fast with a clear Xcode Command Line Tools error when `swiftc` is missing on macOS.
+
 ## [0.2.0] - 2026-12-19
 
 ### Changed

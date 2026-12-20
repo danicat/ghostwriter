@@ -25,11 +25,16 @@ echo "==> [2/4] Building Ghostwriter Go MCP server..."
 mkdir -p "${ROOT_DIR}/bin"
 (cd "${ROOT_DIR}" && go build -o bin/ghostwriter ./cmd/ghostwriter)
 
-if [[ "$(uname -s)" == "Darwin" ]] && command -v swiftc >/dev/null 2>&1; then
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "ERROR: swiftc is required on macOS to compile ghostwriter-rec. Install Xcode Command Line Tools (xcode-select --install) and retry." >&2
+    exit 1
+  fi
   echo "==> [3/4] Compiling native macOS microphone recorder (ghostwriter-rec)..."
   swiftc -O "${ROOT_DIR}/cmd/ghostwriter-rec/main.swift" -o "${ROOT_DIR}/bin/ghostwriter-rec"
 else
-  echo "==> [3/4] Skipping macOS AVFoundation helper (using ffmpeg/sox when available)."
+  echo "==> [3/4] Compiling non-macOS recorder companion stub (ghostwriter-rec)..."
+  (cd "${ROOT_DIR}" && go build -o bin/ghostwriter-rec ./cmd/ghostwriter-rec)
 fi
 
 echo "==> [4/4] Installing plugin to ${PLUGIN_DIR}..."
@@ -40,6 +45,7 @@ cp "${ROOT_DIR}/assets/logo.svg" "${PLUGIN_DIR}/assets/logo.svg"
 cp "${ROOT_DIR}/rules/AGENTS.md" "${PLUGIN_DIR}/rules/AGENTS.md"
 cp "${ROOT_DIR}/skills/ghostwriter/SKILL.md" "${PLUGIN_DIR}/skills/ghostwriter/SKILL.md"
 cp "${ROOT_DIR}/bin/launch.mjs" "${PLUGIN_DIR}/bin/launch.mjs"
+cp "${ROOT_DIR}/bin/launch.config.json" "${PLUGIN_DIR}/bin/launch.config.json"
 # Replace binaries via fresh inodes so macOS Apple Silicon code signatures never invalidate in place.
 cp "${ROOT_DIR}/bin/ghostwriter" "${PLUGIN_DIR}/bin/ghostwriter.tmp"
 chmod +x "${PLUGIN_DIR}/bin/ghostwriter.tmp"

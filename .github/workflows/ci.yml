@@ -24,40 +24,27 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  ci-go:
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.1.1
+    with:
+      ui-dir: ui
+      ui-build-cmd: "npm ci && npx tsc --noEmit && npm run build && npm run smoke"
+      html-bundle-path: internal/mcpserver/app.html
+      check-launcher: true
+      kit-ref: v0.1.1
+
+  license-headers:
+    name: Apache-2.0 license headers
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: ui/package-lock.json
-
-      - name: Test Node launcher trampoline
-        run: node --test bin/launch.test.mjs
-
-      - name: Type-check and build single-file UI
-        working-directory: ui
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run build
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Go vet and race tests
-        run: |
-          go vet ./...
-          go test -race -v ./...
-          go build -o bin/ghostwriter ./cmd/ghostwriter
 
       - name: Check Apache-2.0 license headers
         run: |

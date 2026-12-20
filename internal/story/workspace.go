@@ -15,11 +15,15 @@
 package story
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/worktree"
 )
 
 // WorkspaceInfo describes the resolved project or git worktree context.
@@ -43,11 +47,14 @@ func CanonicalPath(p string) string {
 			trimmed = u.Path
 		}
 	}
-	resolved, err := ResolveDeepestAncestor(trimmed)
+	abs, err := filepath.Abs(trimmed)
 	if err != nil {
 		return filepath.Clean(trimmed)
 	}
-	return resolved
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
 }
 
 // IsWithinDir reports whether target is equal to or nested inside baseDir.
@@ -57,7 +64,7 @@ func IsWithinDir(target, baseDir string) bool {
 	if cTarget == "" || cBase == "" {
 		return false
 	}
-	return isStrictlyWithin(cTarget, cBase)
+	return pathguard.EnsureConfined([]string{cBase}, cTarget) == nil
 }
 
 // ResolveWorkspace inspects dir to detect normal projects, git worktrees, or unassigned state.
@@ -83,106 +90,27 @@ func ResolveWorkspace(dir string) WorkspaceInfo {
 		Label:    filepath.Base(canon),
 	}
 
-	// Walk upward to detect git repository or git worktree metadata.
-	cur := canon
-	for {
-		dotGit := filepath.Join(cur, ".git")
-		fi, err := os.Stat(dotGit)
-		if err == nil {
-			if fi.IsDir() {
-				ws.Branch = readGitBranch(filepath.Join(dotGit, "HEAD"))
-				if ws.Branch != "" {
-					ws.Label = fmt.Sprintf("%s (%s)", filepath.Base(canon), ws.Branch)
-				}
-			} else {
-				// Git worktree: .git is a text file pointing to gitdir: <path>
-				if gitDir := parseGitDirFile(dotGit, cur); gitDir != "" {
-					ws.IsWorktree = true
-					ws.Branch = readGitBranch(filepath.Join(gitDir, "HEAD"))
-					if mainRepo := resolveWorktreeMainRepo(gitDir); mainRepo != "" && mainRepo != canon {
-						ws.MainRepo = mainRepo
-					}
-					if ws.Branch != "" {
-						ws.Label = fmt.Sprintf("%s (worktree: %s)", filepath.Base(canon), ws.Branch)
-					} else {
-						ws.Label = fmt.Sprintf("%s (worktree)", filepath.Base(canon))
-					}
+	if wtInfo, err := worktree.Detect(context.Background(), canon); err == nil {
+		ws.Branch = wtInfo.Branch
+		switch wtInfo.Kind {
+		case worktree.KindPrimary:
+			if ws.Branch != "" {
+				ws.Label = fmt.Sprintf("%s (%s)", filepath.Base(canon), ws.Branch)
+			}
+		case worktree.KindLinked:
+			ws.IsWorktree = true
+			if repoKey := worktree.RepoKey(wtInfo); repoKey != "" && filepath.Base(repoKey) == ".git" {
+				if mainRepo := filepath.Dir(repoKey); mainRepo != "" && mainRepo != canon {
+					ws.MainRepo = mainRepo
 				}
 			}
-			break
+			if ws.Branch != "" {
+				ws.Label = fmt.Sprintf("%s (worktree: %s)", filepath.Base(canon), ws.Branch)
+			} else {
+				ws.Label = fmt.Sprintf("%s (worktree)", filepath.Base(canon))
+			}
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
 	}
 
 	return ws
-}
-
-func parseGitDirFile(dotGitFile, baseDir string) string {
-	raw, err := os.ReadFile(dotGitFile)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "gitdir:") {
-			target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-			if target == "" {
-				return ""
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(baseDir, target)
-			}
-			return CanonicalPath(target)
-		}
-	}
-	return ""
-}
-
-func resolveWorktreeMainRepo(gitDir string) string {
-	commonRaw, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
-	if err == nil {
-		commonRel := strings.TrimSpace(string(commonRaw))
-		if commonRel != "" {
-			commonDir := commonRel
-			if !filepath.IsAbs(commonDir) {
-				commonDir = filepath.Join(gitDir, commonDir)
-			}
-			commonDir = CanonicalPath(commonDir)
-			if filepath.Base(commonDir) == ".git" {
-				return filepath.Dir(commonDir)
-			}
-		}
-	}
-	// Fallback structural check: <main>/.git/worktrees/<name>
-	parent := filepath.Dir(gitDir)
-	if filepath.Base(parent) == "worktrees" {
-		gitCommon := filepath.Dir(parent)
-		if filepath.Base(gitCommon) == ".git" {
-			return filepath.Dir(gitCommon)
-		}
-	}
-	return ""
-}
-
-func readGitBranch(headPath string) string {
-	raw, err := os.ReadFile(headPath)
-	if err != nil {
-		return ""
-	}
-	line := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(line, "ref: refs/heads/") {
-		b := strings.TrimPrefix(line, "ref: refs/heads/")
-		if strings.HasPrefix(b, ".") {
-			return ""
-		}
-		return b
-	}
-	if len(line) >= 7 {
-		return line[:7]
-	}
-	return ""
 }

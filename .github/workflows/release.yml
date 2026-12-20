@@ -24,7 +24,31 @@ permissions:
   contents: write
 
 jobs:
+  verify-tag:
+    name: Verify tag matches plugin.json
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify v<version> tag against plugin.json
+        id: version
+        run: |
+          set -euo pipefail
+          PLUGIN_VERSION="$(node -e 'const fs = require("node:fs"); const p = JSON.parse(fs.readFileSync("plugin.json", "utf8")); if (!p.version) process.exit(1); process.stdout.write(String(p.version).trim().replace(/^v/, ""));')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            EXPECTED_TAG="v${PLUGIN_VERSION}"
+            if [[ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]]; then
+              echo "Tag ${GITHUB_REF_NAME} does not match plugin.json version (${EXPECTED_TAG})." >&2
+              exit 1
+            fi
+          fi
+          echo "version=${PLUGIN_VERSION}" >> "${GITHUB_OUTPUT}"
+
   build-go-binaries:
+    needs: [verify-tag]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -40,12 +64,13 @@ jobs:
       - name: Test Node launcher trampoline
         run: node --test bin/launch.test.mjs
 
-      - name: Type-check and build UI bundle
+      - name: Type-check, build, and smoke-test UI bundle
         working-directory: ui
         run: |
           npm ci
           npx tsc --noEmit
           npm run build
+          npm run smoke
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -53,8 +78,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Cross-compile Ghostwriter binaries
+      - name: Cross-compile Ghostwriter and non-macOS recorder binaries
+        env:
+          VERSION: ${{ needs.verify-tag.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p dist
           for target in "darwin arm64" "darwin amd64" "linux amd64" "linux arm64" "windows amd64"; do
             set -- ${target}
@@ -66,8 +94,22 @@ jobs:
             fi
             CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
               go build -trimpath -ldflags="-s -w" \
-              -o "dist/ghostwriter-${GOOS}-${GOARCH}${EXT}" \
+              -o "dist/ghostwriter-v${VERSION}-${GOOS}-${GOARCH}${EXT}" \
               ./cmd/ghostwriter
+          done
+
+          for target in "linux amd64" "linux arm64" "windows amd64"; do
+            set -- ${target}
+            GOOS="$1"
+            GOARCH="$2"
+            EXT=""
+            if [[ "${GOOS}" == "windows" ]]; then
+              EXT=".exe"
+            fi
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="-s -w" \
+              -o "dist/ghostwriter-rec-v${VERSION}-${GOOS}-${GOARCH}${EXT}" \
+              ./cmd/ghostwriter-rec
           done
 
       - name: Upload Go release binaries
@@ -77,17 +119,21 @@ jobs:
           path: dist/ghostwriter-*
 
   build-macos-recorder:
+    needs: [verify-tag]
     runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Compile native macOS microphone helper (arm64 + amd64)
+        env:
+          VERSION: ${{ needs.verify-tag.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          swiftc -O -target arm64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o dist/ghostwriter-rec-darwin-arm64
-          swiftc -O -target x86_64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o dist/ghostwriter-rec-darwin-amd64
-          chmod +x dist/ghostwriter-rec-darwin-arm64 dist/ghostwriter-rec-darwin-amd64
+          swiftc -O -target arm64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o "dist/ghostwriter-rec-v${VERSION}-darwin-arm64"
+          swiftc -O -target x86_64-apple-macosx13.0 cmd/ghostwriter-rec/main.swift -o "dist/ghostwriter-rec-v${VERSION}-darwin-amd64"
+          chmod +x "dist/ghostwriter-rec-v${VERSION}-darwin-arm64" "dist/ghostwriter-rec-v${VERSION}-darwin-amd64"
 
       - name: Upload macOS recorder helpers
         uses: actions/upload-artifact@v4
@@ -96,7 +142,7 @@ jobs:
           path: dist/ghostwriter-rec-*
 
   release:
-    needs: [build-go-binaries, build-macos-recorder]
+    needs: [verify-tag, build-go-binaries, build-macos-recorder]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

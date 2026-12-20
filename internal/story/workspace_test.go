@@ -16,9 +16,24 @@ package story
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+}
 
 func TestResolveWorkspaceAndWorktree(t *testing.T) {
 	// 1. Non-project window -> no silent __library__ fallback
@@ -30,27 +45,17 @@ func TestResolveWorkspaceAndWorktree(t *testing.T) {
 	tmp := t.TempDir()
 	mainRepo := filepath.Join(tmp, "my-app")
 	wtDir := filepath.Join(tmp, "my-app-wt")
-	gitCommon := filepath.Join(mainRepo, ".git")
-	wtGitDir := filepath.Join(gitCommon, "worktrees", "feat-demo")
 
-	if err := os.MkdirAll(wtGitDir, 0o755); err != nil {
-		t.Fatalf("mkdir worktrees: %v", err)
+	if err := os.MkdirAll(mainRepo, 0o755); err != nil {
+		t.Fatalf("mkdir mainRepo: %v", err)
 	}
-	if err := os.MkdirAll(wtDir, 0o755); err != nil {
-		t.Fatalf("mkdir wtDir: %v", err)
+	runGit(t, mainRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(gitCommon, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
-		t.Fatalf("write main HEAD: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(wtGitDir, "HEAD"), []byte("ref: refs/heads/feat/demo\n"), 0o644); err != nil {
-		t.Fatalf("write wt HEAD: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
-		t.Fatalf("write commondir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o644); err != nil {
-		t.Fatalf("write wt .git file: %v", err)
-	}
+	runGit(t, mainRepo, "add", "README.md")
+	runGit(t, mainRepo, "commit", "-m", "initial")
+	runGit(t, mainRepo, "worktree", "add", "-b", "feat/demo", wtDir)
 
 	// 2. Normal main repo checkout
 	mainWS := ResolveWorkspace(mainRepo)
