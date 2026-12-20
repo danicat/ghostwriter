@@ -17,6 +17,7 @@ package story
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -38,8 +39,12 @@ func TestValidateLocalPathSecurity(t *testing.T) {
 	}
 
 	// 3. Reject system directories
-	if _, err := ValidateLocalPath("/etc/passwd", []string{"/"}); err == nil {
-		t.Fatalf("expected /etc/passwd to be blocked")
+	sysPath, sysRoot := "/etc/passwd", "/"
+	if runtime.GOOS == "windows" {
+		sysPath, sysRoot = `C:\Windows\System32\drivers\etc\hosts`, `C:\`
+	}
+	if _, err := ValidateLocalPath(sysPath, []string{sysRoot}); err == nil {
+		t.Fatalf("expected %s to be blocked", sysPath)
 	}
 
 	// 4. Reject credential directories even inside allowed root
@@ -67,8 +72,12 @@ func TestValidateLocalPathSecurity(t *testing.T) {
 	if _, err := ValidateRelativeChild(wsDir, "../outside/secret.txt"); err == nil {
 		t.Fatalf("expected relative .. traversal to be blocked")
 	}
-	if _, err := ValidateRelativeChild(wsDir, "/etc/hosts"); err == nil {
-		t.Fatalf("expected absolute target in ValidateRelativeChild to be blocked")
+	absTarget := "/etc/hosts"
+	if runtime.GOOS == "windows" {
+		absTarget = `C:\Windows\System32\drivers\etc\hosts`
+	}
+	if _, err := ValidateRelativeChild(wsDir, absTarget); err == nil {
+		t.Fatalf("expected absolute target %q in ValidateRelativeChild to be blocked", absTarget)
 	}
 
 	// 7. Allow valid non-existent child inside workspace
