@@ -28,7 +28,7 @@ jobs:
     uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.2.2
     with:
       ui-dir: ui
-      ui-build-cmd: "npm ci && npx tsc --noEmit && npm run build && npm run smoke"
+      ui-build-cmd: "npm ci && npm install --no-save playwright-core@^1.66.1 && npx tsc --noEmit && npm run build && npm run smoke"
       html-bundle-path: internal/mcpserver/app.html
       check-launcher: true
       kit-ref: v0.2.2
