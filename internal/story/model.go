@@ -14,7 +14,10 @@
 
 package story
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // NodeKind identifies the multimodal asset type of a canvas node.
 type NodeKind string
@@ -79,7 +82,7 @@ type Node struct {
 	SizeBytes    int64    `json:"sizeBytes,omitempty"`
 	DurationSec  float64  `json:"durationSec,omitempty"`
 	TimelineID   string   `json:"timelineId,omitempty"`
-	TimelineT    float64  `json:"timelineT"`
+	TimelineT    float64  `json:"timelineT,omitempty"`
 	X            float64  `json:"x"`
 	Y            float64  `json:"y"`
 	ClusterID    string   `json:"clusterId,omitempty"`
@@ -208,6 +211,20 @@ type Preferences struct {
 	MicrophoneID     string            `json:"microphoneId,omitempty"`
 	SnapToTimeline   bool              `json:"snapToTimeline"`
 	ShowGrid         bool              `json:"showGrid"`
+	ToolbarLayout    string            `json:"toolbarLayout,omitempty"`
+}
+
+// NormalizeURL ensures bare hostnames (e.g. "danicat.dev") receive an https:// scheme.
+func NormalizeURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(trimmed, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:") {
+		return trimmed
+	}
+	return "https://" + trimmed
 }
 
 // NowRFC3339 returns the current UTC timestamp in RFC3339 format.

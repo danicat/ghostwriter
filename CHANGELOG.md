@@ -2,6 +2,17 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.2.3] - 2026-12-21
+
+### Added
+- **Desktop-first unbound scratch canvas**: Opening Ghostwriter with `{}` launches straight into an interactive blank Sacred Timeline (`Untitled Story`) backed by `${PLUGIN_DATA}/scratch/<session>` and exposed via native MCP resources (`ghostwriter://scratch/{session}/{name}`).
+- **Unbound `$HOME` Open/Save & top-level header controls**: Added top-level Zone 1 **Open** and **Save** buttons, mode-aware `pathguard.ResolveModeRead/Write` confinement, explicit `$HOME` Save/Export PNG folder pickers, and two-tier Settings (`General` + `This Workspace`) with **Tool bar layout (Scroll | Wrap)**.
+- **OS-scoped macOS recorder companion**: Scoped `ghostwriter-rec` strictly to `darwin` in `bin/launch.config.json` and removed the unused Linux/Windows stub binary.
+
+### Fixed
+- **Session workspace preservation on close/reopen**: Closing and reopening the side pane within the same live MCP server session now restores the bound workspace and active story via `app_bootstrap`.
+- **Live QA Round 1 fixes**: Prevented scratch session IDs from leaking as workspace names, refreshed live node counts in Stories, restored parent drawer on picker Cancel, added `createInlineNoticeBanner` for `bind_error`, deduplicated and auto-loaded microphones in Inspect VOICE/Settings, added collision avoidance on new node placement, normalized bare URL hostnames, omitted `timelineT` on floating nodes, standardized Add/Save/Cancel drawers (`Cluster 1` / `Branch 1`, optional `Run immediately` checkbox), dismissed lingering tooltips, and wrapped paths cleanly at slash boundaries.
+
 ## [0.2.2] - 2026-12-20
 
 ### Fixed

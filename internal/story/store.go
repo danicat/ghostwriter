@@ -92,7 +92,7 @@ func (s *Store) CreateStory(baseDir, title, description string) (*Story, error) 
 	if strings.TrimSpace(baseDir) == "" {
 		return nil, errors.New("a project workspace folder is required to create a story")
 	}
-	absBase, err := ValidateLocalWritePath(baseDir, DefaultAllowedRoots())
+	absBase, err := ValidateLocalWritePath(baseDir, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return nil, fmt.Errorf("invalid base directory: %w", err)
 	}
@@ -138,7 +138,7 @@ func (s *Store) CreateStory(baseDir, title, description string) (*Story, error) 
 
 // LoadStory reads story.json from a *.ghostwriter folder and resolves asset paths.
 func (s *Store) LoadStory(storyDir string) (*Story, error) {
-	absDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots())
+	absDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return nil, fmt.Errorf("invalid story directory: %w", err)
 	}
@@ -172,6 +172,12 @@ func (s *Store) LoadStory(storyDir string) (*Story, error) {
 		if st.Nodes[i].AssetRelPath != "" {
 			st.Nodes[i].AssetAbsPath = filepath.Join(absDir, st.Nodes[i].AssetRelPath)
 		}
+		if st.Nodes[i].URL != "" {
+			st.Nodes[i].URL = NormalizeURL(st.Nodes[i].URL)
+		}
+		if strings.TrimSpace(st.Nodes[i].TimelineID) == "" {
+			st.Nodes[i].TimelineT = 0
+		}
 	}
 	return &st, nil
 }
@@ -183,7 +189,7 @@ func (s *Store) SaveStory(st *Story) error {
 	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return errors.New("story folder path is required")
 	}
-	absDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots())
+	absDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return fmt.Errorf("invalid story folder: %w", err)
 	}
@@ -232,6 +238,12 @@ func (s *Store) SaveStory(st *Story) error {
 	for i := range st.Nodes {
 		if st.Nodes[i].AssetRelPath != "" {
 			st.Nodes[i].AssetAbsPath = filepath.Join(absDir, st.Nodes[i].AssetRelPath)
+		}
+		if st.Nodes[i].URL != "" {
+			st.Nodes[i].URL = NormalizeURL(st.Nodes[i].URL)
+		}
+		if strings.TrimSpace(st.Nodes[i].TimelineID) == "" {
+			st.Nodes[i].TimelineT = 0
 		}
 	}
 
@@ -397,7 +409,7 @@ func (s *Store) ImportFileAsset(storyDir, srcPath string) (relPath, absPath, mim
 	if err != nil {
 		return "", "", "", 0, "", fmt.Errorf("blocked source file: %w", err)
 	}
-	validStoryDir, err := ValidateLocalWritePath(storyDir, DefaultAllowedRoots())
+	validStoryDir, err := ValidateLocalWritePath(storyDir, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return "", "", "", 0, "", fmt.Errorf("invalid story directory: %w", err)
 	}
@@ -484,7 +496,7 @@ func (s *Store) ImportBase64Asset(storyDir, filename, declaredMime, b64Data stri
 
 // ReadAssetDataURI returns a data: URI for small previewable assets (images/audio) up to maxBytes.
 func (s *Store) ReadAssetDataURI(storyDir, relPath, mimeType string, maxBytes int64) (string, error) {
-	validStoryDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots())
+	validStoryDir, err := ValidateLocalPath(storyDir, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return "", fmt.Errorf("invalid story directory: %w", err)
 	}
@@ -512,14 +524,25 @@ func (s *Store) ReadAssetDataURI(storyDir, relPath, mimeType string, maxBytes in
 // BrowseDirectory lists directories and files for the server-backed picker,
 // enforcing path containment and blocking system and credential directories.
 func (s *Store) BrowseDirectory(dir string) (string, []DirEntry, error) {
+	return s.BrowseDirectoryInMode(dir, "")
+}
+
+// BrowseDirectoryInMode lists directories and files confined to workspace when bound,
+// or strictly under $HOME (via pathguard.ResolveModeRead) when unbound.
+func (s *Store) BrowseDirectoryInMode(dir, workspace string) (string, []DirEntry, error) {
+	ws := strings.TrimSpace(workspace)
 	if strings.TrimSpace(dir) == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", nil, err
+		if ws != "" {
+			dir = ws
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", nil, err
+			}
+			dir = home
 		}
-		dir = home
 	}
-	absDir, err := ValidateLocalPath(dir, DefaultAllowedRoots())
+	absDir, err := ResolveModeStoryRead(ws, dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -555,12 +578,72 @@ func (s *Store) BrowseDirectory(dir string) (string, []DirEntry, error) {
 	return absDir, out, nil
 }
 
+// SaveStoryAs copies the story bundle (including assets/) to a new *.ghostwriter folder
+// under targetParentDir, confined to workspace when bound or strictly under $HOME when unbound.
+func (s *Store) SaveStoryAs(st *Story, targetParentDir, workspace string) (*Story, error) {
+	if st == nil {
+		return nil, errors.New("story is required")
+	}
+	absParent, err := ResolveModeStoryWrite(workspace, targetParentDir)
+	if err != nil {
+		return nil, fmt.Errorf("invalid save directory: %w", err)
+	}
+	if err := os.MkdirAll(absParent, 0o755); err != nil {
+		return nil, fmt.Errorf("create save directory: %w", err)
+	}
+
+	slug := Slugify(st.Title)
+	targetDir := filepath.Join(absParent, slug+StoryFolderSuffix)
+	if strings.HasSuffix(strings.ToLower(absParent), StoryFolderSuffix) {
+		targetDir = absParent
+	} else if CanonicalPath(targetDir) != CanonicalPath(st.FolderPath) {
+		if _, err := os.Stat(targetDir); err == nil {
+			targetDir = filepath.Join(absParent, fmt.Sprintf("%s-%d%s", slug, time.Now().Unix()%10000, StoryFolderSuffix))
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Join(targetDir, AssetsDirName), 0o755); err != nil {
+		return nil, fmt.Errorf("create target story assets directory: %w", err)
+	}
+
+	// Copy any existing local assets into the new bundle when moving/saving to a different folder.
+	oldDir := CanonicalPath(st.FolderPath)
+	newCanon := CanonicalPath(targetDir)
+	if oldDir != "" && oldDir != newCanon {
+		oldAssets := filepath.Join(oldDir, AssetsDirName)
+		if entries, err := os.ReadDir(oldAssets); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				src := filepath.Join(oldAssets, e.Name())
+				dst := filepath.Join(targetDir, AssetsDirName, e.Name())
+				data, rerr := os.ReadFile(src)
+				if rerr != nil {
+					continue
+				}
+				if werr := pathguard.WriteFileAtomic(dst, data, 0o644); werr != nil {
+					return nil, fmt.Errorf("copy asset %s: %w", e.Name(), werr)
+				}
+			}
+		}
+	}
+
+	copied := *st
+	copied.Slug = slug
+	copied.FolderPath = targetDir
+	if err := s.SaveStory(&copied); err != nil {
+		return nil, err
+	}
+	return &copied, nil
+}
+
 // WriteMaterialiseManifest compiles the story graph into <storyDir>/materialise.json.
 func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*MaterialiseManifest, string, error) {
 	if st == nil || strings.TrimSpace(st.FolderPath) == "" {
 		return nil, "", errors.New("story is not loaded")
 	}
-	storyDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots())
+	storyDir, err := ValidateLocalWritePath(st.FolderPath, DefaultAllowedRoots(s.DataDir))
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid story directory: %w", err)
 	}

@@ -78,7 +78,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Cross-compile Ghostwriter and non-macOS recorder binaries
+      - name: Cross-compile Ghostwriter binaries
         env:
           VERSION: ${{ needs.verify-tag.outputs.version }}
         run: |
@@ -96,20 +96,6 @@ jobs:
               go build -trimpath -ldflags="-s -w" \
               -o "dist/ghostwriter-v${VERSION}-${GOOS}-${GOARCH}${EXT}" \
               ./cmd/ghostwriter
-          done
-
-          for target in "linux amd64" "linux arm64" "windows amd64"; do
-            set -- ${target}
-            GOOS="$1"
-            GOARCH="$2"
-            EXT=""
-            if [[ "${GOOS}" == "windows" ]]; then
-              EXT=".exe"
-            fi
-            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
-              go build -trimpath -ldflags="-s -w" \
-              -o "dist/ghostwriter-rec-v${VERSION}-${GOOS}-${GOARCH}${EXT}" \
-              ./cmd/ghostwriter-rec
           done
 
       - name: Upload Go release binaries

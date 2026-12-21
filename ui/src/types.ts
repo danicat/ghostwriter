@@ -115,7 +115,7 @@ export interface StorySummary {
   projectName?: string;
   nodeCount: number;
   updatedAt: string;
-  scope: 'workspace' | 'worktree' | 'main-repo' | 'recent';
+  scope: 'workspace' | 'worktree' | 'main-repo' | 'recent' | 'scratch';
 }
 
 export interface DirEntry {
@@ -148,15 +148,33 @@ export interface Preferences {
   microphoneId?: string;
   snapToTimeline: boolean;
   showGrid: boolean;
+  toolbarLayout?: 'scroll' | 'wrap';
+}
+
+export interface SettingsSnapshot {
+  defaults: Record<string, any>;
+  global: Record<string, any>;
+  workspace: Record<string, any>;
+  effective: Record<string, any>;
+  overrides: string[];
+  global_path: string;
+  workspace_path?: string;
+  workspace_bound: boolean;
 }
 
 export interface BootstrapPayload {
   story?: Story | null;
   needsWorkspace?: boolean;
+  workspaceBound?: boolean;
+  isScratch?: boolean;
+  scratchSessionId?: string;
+  scratchResourceUri?: string;
+  savedPath?: string;
   stories: StorySummary[];
   availableSkills?: SkillInfo[];
   workspaceDir: string;
   workspaceInfo?: WorkspaceInfo;
   preferences: Preferences;
+  settings?: SettingsSnapshot | null;
   recorder: RecorderStatus;
 }

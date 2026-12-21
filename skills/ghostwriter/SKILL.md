@@ -11,7 +11,7 @@ metadata:
   category: writing
   tags: "ghostwriter, storytelling, timeline, mind-map, multimodal, mcp-app, cat-verse"
   author: Daniela Petruzalek (daniela@danicat.dev)
-  version: "0.2.2"
+  version: "0.2.3"
 ---
 
 # Ghostwriter

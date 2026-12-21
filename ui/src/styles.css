@@ -111,11 +111,73 @@ html, body {
   flex-shrink: 0;
 }
 
-.zone1-left, .zone1-right {
+.zone1-left {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.zone1-left #zone1-bind-slot {
+  flex-shrink: 0;
+}
+
+#zone1-bind-slot .kit-bind-btn {
+  padding: 5px 7px;
+  min-width: 28px;
+  min-height: 28px;
+  gap: 0;
+}
+
+#zone1-bind-slot .kit-bind-btn > span {
+  display: none;
+}
+
+.zone1-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.zone2.toolbar-wrap {
+  overflow-x: visible;
+  flex-wrap: wrap;
+}
+
+.zone2.toolbar-wrap .tool-group {
+  flex-wrap: wrap;
+}
+
+.path-text {
+  font-size: 10.5px;
+  color: var(--ui-text-muted);
+  margin-top: 2px;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.35;
+}
+
+.run-now-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-section select.input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--kit-border-strong, #767676);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font-size: 12.5px;
 }
 
 .story-pill {
@@ -489,7 +551,9 @@ html, body {
 .canvas-hint {
   position: absolute;
   left: 14px;
-  bottom: 14px;
+  right: 14px;
+  bottom: 66px;
+  max-width: max-content;
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--ui-surface-highest);
@@ -599,7 +663,7 @@ html, body {
   width: 100%;
   padding: 6px 8px;
   border-radius: 7px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--kit-border-strong, #767676);
   background: var(--ui-bg);
   color: var(--ui-text);
   font: inherit;

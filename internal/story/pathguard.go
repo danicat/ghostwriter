@@ -80,6 +80,9 @@ func DefaultAllowedRoots(extraRoots ...string) []string {
 		add(home)
 		add(filepath.Join(home, ".gemini", "antigravity", "worktrees"))
 	}
+	if dataDir := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); dataDir != "" {
+		add(dataDir)
+	}
 	if tmp := os.TempDir(); tmp != "" {
 		add(tmp)
 	}
@@ -221,4 +224,47 @@ func ValidateRelativeChild(baseDir, relPath string) (string, error) {
 // without symlink escape or PLUGIN_ROOT mutation.
 func ValidateRelativeWriteChild(baseDir, relPath string) (string, error) {
 	return validateRelativeChild(baseDir, relPath, true)
+}
+
+func resolveModeStoryPath(workspace, target string, forWrite bool) (string, error) {
+	if strings.ContainsRune(target, '\x00') {
+		return "", errors.New("invalid path: contains null byte")
+	}
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return "", errors.New("path is empty")
+	}
+	ws := strings.TrimSpace(workspace)
+	homeDir, err := os.UserHomeDir()
+	if err != nil && ws == "" {
+		return "", fmt.Errorf("resolve user home directory: %w", err)
+	}
+	var roots []string
+	if ws != "" {
+		roots = append(roots, ws)
+	} else if homeDir != "" {
+		roots = append(roots, homeDir)
+	}
+	guard, err := cachedGuard(roots)
+	if err != nil {
+		return "", err
+	}
+	if forWrite {
+		return guard.ResolveModeWrite(ws, homeDir, trimmed)
+	}
+	return guard.ResolveModeRead(ws, homeDir, trimmed)
+}
+
+// ResolveModeStoryRead validates a story or directory read path using mcp-app-kit's
+// mode-aware pathguard: confined strictly inside workspace when bound, or under $HOME
+// (via ResolveStandaloneRead) when unbound.
+func ResolveModeStoryRead(workspace, target string) (string, error) {
+	return resolveModeStoryPath(workspace, target, false)
+}
+
+// ResolveModeStoryWrite validates a story or directory write path using mcp-app-kit's
+// mode-aware pathguard: confined strictly inside workspace when bound, or under $HOME
+// (via ResolveStandaloneWrite) when unbound.
+func ResolveModeStoryWrite(workspace, target string) (string, error) {
+	return resolveModeStoryPath(workspace, target, true)
 }

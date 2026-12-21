@@ -69,13 +69,13 @@ func uiExtensionsCaps() *mcp.ClientCapabilities {
 	}
 }
 
-func TestOpenGhostwriterUnboundAndStateless(t *testing.T) {
+func TestOpenGhostwriterUnboundScratchAndSessionRestore(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	cs := connectTestServer(t, uiExtensionsCaps())
 
-	// 1. Empty {} launch returns unbound payload.
+	// 1. Empty {} launch opens directly into an interactive unbound scratch canvas (no Connect Workspace wall).
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_ghostwriter",
 		Arguments: map[string]any{},
@@ -90,15 +90,30 @@ func TestOpenGhostwriterUnboundAndStateless(t *testing.T) {
 	if !ok {
 		t.Fatalf("StructuredContent = %T, want map[string]any", res.StructuredContent)
 	}
-	if sc["needsWorkspace"] != true {
-		t.Fatalf("needsWorkspace = %#v, want true", sc["needsWorkspace"])
+	if sc["needsWorkspace"] != false || sc["workspaceBound"] != false || sc["isScratch"] != true {
+		t.Fatalf("unbound scratch flags = (needs=%#v, bound=%#v, scratch=%#v), want (false, false, true)",
+			sc["needsWorkspace"], sc["workspaceBound"], sc["isScratch"])
 	}
-	if sc["workspaceDir"] != "" {
-		t.Fatalf("workspaceDir = %#v, want empty string", sc["workspaceDir"])
+	if sc["story"] == nil {
+		t.Fatalf("expected initial blank scratch story, got nil")
+	}
+	scratchURI, _ := sc["scratchResourceUri"].(string)
+	if !strings.HasPrefix(scratchURI, "ghostwriter://scratch/") {
+		t.Fatalf("scratchResourceUri = %q, want ghostwriter://scratch/...", scratchURI)
+	}
+	// Verify native MCP resource read on the scratch story.json URI.
+	readRes, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: scratchURI})
+	if err != nil {
+		t.Fatalf("ReadResource(%q) error = %v", scratchURI, err)
+	}
+	if len(readRes.Contents) == 0 || !strings.Contains(readRes.Contents[0].Text, "Untitled Story") {
+		t.Fatalf("ReadResource(%q) unexpected contents: %#v", scratchURI, readRes.Contents)
 	}
 
-	// 2. Bind to an explicit workspace, then ensure a subsequent {} call remains unbound.
+	// 2. Bind to an explicit workspace, then simulate closing & reopening the side pane
+	// (empty open_ghostwriter {} and app_bootstrap) and verify the bound workspace is preserved.
 	ws := t.TempDir()
+	canonWS := story.CanonicalPath(ws)
 	boundRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_ghostwriter",
 		Arguments: map[string]any{"workspace": ws},
@@ -110,10 +125,11 @@ func TestOpenGhostwriterUnboundAndStateless(t *testing.T) {
 		t.Fatalf("CallTool(open_ghostwriter bound) IsError = true, content = %#v", boundRes.Content)
 	}
 	boundSC := boundRes.StructuredContent.(map[string]any)
-	if boundSC["needsWorkspace"] != false {
-		t.Fatalf("needsWorkspace = %#v, want false", boundSC["needsWorkspace"])
+	if boundSC["workspaceBound"] != true || boundSC["workspaceDir"] != canonWS {
+		t.Fatalf("bound payload = (bound=%#v, dir=%#v), want (true, %q)", boundSC["workspaceBound"], boundSC["workspaceDir"], canonWS)
 	}
 
+	// Reopen via empty open_ghostwriter {}
 	res2, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_ghostwriter",
 		Arguments: map[string]any{},
@@ -122,8 +138,21 @@ func TestOpenGhostwriterUnboundAndStateless(t *testing.T) {
 		t.Fatalf("second CallTool(open_ghostwriter {}) error = %v", err)
 	}
 	sc2 := res2.StructuredContent.(map[string]any)
-	if sc2["needsWorkspace"] != true || sc2["workspaceDir"] != "" {
-		t.Fatalf("second empty open_ghostwriter leaked workspace state: %#v", sc2)
+	if sc2["workspaceBound"] != true || sc2["workspaceDir"] != canonWS {
+		t.Fatalf("reopened empty open_ghostwriter lost bound workspace: %#v", sc2)
+	}
+
+	// Reopen via app_bootstrap (iframe reload after closing/reopening side pane)
+	bootRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_bootstrap",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(app_bootstrap) error = %v", err)
+	}
+	bootSC := bootRes.StructuredContent.(map[string]any)
+	if bootSC["workspaceBound"] != true || bootSC["workspaceDir"] != canonWS {
+		t.Fatalf("app_bootstrap lost bound workspace: %#v", bootSC)
 	}
 }
 
@@ -250,8 +279,255 @@ func TestBindTokenConcurrentRendezvousAndSingleUse(t *testing.T) {
 		t.Fatalf("app_claim_workspace_bind replay returned error: %#v", replayRes.Content)
 	}
 	replaySC := replayRes.StructuredContent.(map[string]any)
-	if replaySC["status"] != "timeout" || replaySC["bound"] != false {
-		t.Fatalf("replay status/bound = (%#v, %#v), want (timeout, false)", replaySC["status"], replaySC["bound"])
+	if replaySC["status"] != "pending" || replaySC["bound"] != false {
+		t.Fatalf("replay status/bound = (%#v, %#v), want (pending, false)", replaySC["status"], replaySC["bound"])
+	}
+}
+
+func TestBindRejectionViaBindError(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+	token := "gw_bind_token_reject_01234567890"
+	wantReason := "No active workspace is attached to this conversation."
+
+	type claimOutcome struct {
+		res *mcp.CallToolResult
+		err error
+	}
+	done := make(chan claimOutcome, 1)
+	go func() {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name: "app_claim_workspace_bind",
+			Arguments: map[string]any{
+				"bind_token": token,
+				"timeout_ms": 2000,
+			},
+		})
+		done <- claimOutcome{res: res, err: err}
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+
+	rejRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_ghostwriter",
+		Arguments: map[string]any{
+			"bind_token": token,
+			"bind_error": wantReason,
+		},
+	})
+	if err != nil {
+		t.Fatalf("open_ghostwriter(bind_error) error = %v", err)
+	}
+	if rejRes.IsError {
+		t.Fatalf("open_ghostwriter(bind_error) IsError = true: %#v", rejRes.Content)
+	}
+
+	outcome := <-done
+	if outcome.err != nil {
+		t.Fatalf("app_claim_workspace_bind error = %v", outcome.err)
+	}
+	if outcome.res.IsError {
+		t.Fatalf("app_claim_workspace_bind IsError = true: %#v", outcome.res.Content)
+	}
+	sc := outcome.res.StructuredContent.(map[string]any)
+	if sc["status"] != "rejected" || sc["bound"] != false || sc["reason"] != wantReason {
+		t.Fatalf("rejected claim = %#v, want status=rejected bound=false reason=%q", sc, wantReason)
+	}
+}
+
+func TestTwoTierSettingsGlobalAndWorkspace(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+	ws := t.TempDir()
+
+	// Bind workspace first
+	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	}); err != nil {
+		t.Fatalf("open_ghostwriter error = %v", err)
+	}
+
+	// Save global setting
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"scope": "global",
+			"patch": map[string]any{"showGrid": false, "defaultFormat": "blog_post"},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("app_save_settings(global) failed: err=%v res=%#v", err, res)
+	}
+
+	// Override showGrid in workspace tier
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"scope": "workspace",
+			"patch": map[string]any{"showGrid": true},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("app_save_settings(workspace) failed: err=%v res=%#v", err, res)
+	}
+	sc := res.StructuredContent.(map[string]any)
+	prefs := sc["preferences"].(map[string]any)
+	if prefs["showGrid"] != true || prefs["defaultFormat"] != "blog_post" {
+		t.Fatalf("merged effective preferences = %#v, want showGrid=true defaultFormat=blog_post", prefs)
+	}
+
+	// Reset workspace key override -> falls back to global showGrid=false
+	resetRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_reset_settings",
+		Arguments: map[string]any{"key": "showGrid"},
+	})
+	if err != nil || resetRes.IsError {
+		t.Fatalf("app_reset_settings failed: err=%v res=%#v", err, resetRes)
+	}
+	resetSC := resetRes.StructuredContent.(map[string]any)
+	resetPrefs := resetSC["preferences"].(map[string]any)
+	if resetPrefs["showGrid"] != false {
+		t.Fatalf("after reset showGrid = %#v, want false (from global)", resetPrefs["showGrid"])
+	}
+}
+
+func TestUnboundHomeOpenSaveAndConfinement(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+
+	// 1. Open unbound scratch canvas
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter({}) failed: err=%v res=%#v", err, openRes)
+	}
+	sc := openRes.StructuredContent.(map[string]any)
+	stMap := sc["story"].(map[string]any)
+	stMap["title"] = "My Home Story"
+
+	// 2. Save Copy As into a directory under $HOME
+	saveParent := filepath.Join(fakeHome, "Documents")
+	saveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_story_as",
+		Arguments: map[string]any{
+			"story":     stMap,
+			"targetDir": saveParent,
+		},
+	})
+	if err != nil || saveRes.IsError {
+		t.Fatalf("app_save_story_as($HOME/Documents) failed: err=%v res=%#v", err, saveRes)
+	}
+	saveSC := saveRes.StructuredContent.(map[string]any)
+	savedPath, _ := saveSC["savedPath"].(string)
+	if !strings.HasSuffix(savedPath, "my-home-story.ghostwriter") {
+		t.Fatalf("savedPath = %q, want suffix my-home-story.ghostwriter", savedPath)
+	}
+
+	// 3. Load that $HOME story back via app_load_story
+	loadRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load_story",
+		Arguments: map[string]any{"storyDir": savedPath},
+	})
+	if err != nil || loadRes.IsError {
+		t.Fatalf("app_load_story(%q) failed: err=%v res=%#v", savedPath, err, loadRes)
+	}
+
+	// 4. Reject saving outside $HOME when unbound
+	outside := t.TempDir()
+	badSave, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_story_as",
+		Arguments: map[string]any{
+			"story":     stMap,
+			"targetDir": outside,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_save_story_as(outside) protocol error = %v", err)
+	}
+	if !badSave.IsError {
+		t.Fatalf("app_save_story_as(%q) outside $HOME succeeded, want error", outside)
+	}
+}
+
+func TestScratchStoryDirNeverLeaksWorkspaceAndNormalizesNodes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+
+	// 1. Open unbound scratch story
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter({}) failed: err=%v res=%#v", err, openRes)
+	}
+	sc := openRes.StructuredContent.(map[string]any)
+	stMap := sc["story"].(map[string]any)
+	scratchStoryDir := stMap["folderPath"].(string)
+
+	// 2. Refresh via open_ghostwriter(story_dir=<scratchStoryDir>) -> MUST stay unbound!
+	refreshRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"story_dir": scratchStoryDir},
+	})
+	if err != nil || refreshRes.IsError {
+		t.Fatalf("open_ghostwriter(scratch story_dir) failed: err=%v res=%#v", err, refreshRes)
+	}
+	rsc := refreshRes.StructuredContent.(map[string]any)
+	if rsc["workspaceBound"] != false || rsc["isScratch"] != true || rsc["workspaceDir"] != "" {
+		t.Fatalf("scratch story_dir leaked workspace: bound=%#v scratch=%#v dir=%#v info=%#v",
+			rsc["workspaceBound"], rsc["isScratch"], rsc["workspaceDir"], rsc["workspaceInfo"])
+	}
+
+	// 3. Add a floating URL node with bare hostname -> normalized to https:// and omits timelineT
+	urlRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir": scratchStoryDir,
+			"kind":      "url",
+			"title":     "Author Site",
+			"url":       "danicat.dev",
+		},
+	})
+	if err != nil || urlRes.IsError {
+		t.Fatalf("add_story_node(url) failed: err=%v res=%#v", err, urlRes)
+	}
+	urlNode := urlRes.StructuredContent.(map[string]any)["node"].(map[string]any)
+	if urlNode["url"] != "https://danicat.dev" {
+		t.Fatalf("normalized url = %#v, want https://danicat.dev", urlNode["url"])
+	}
+	if _, hasT := urlNode["timelineT"]; hasT {
+		t.Fatalf("floating node emitted timelineT: %#v", urlNode)
+	}
+
+	// 4. Add a second floating node without explicit X/Y -> collision avoidance prevents stacking
+	n2Res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir": scratchStoryDir,
+			"kind":      "illustration",
+			"title":     "Diagram",
+		},
+	})
+	if err != nil || n2Res.IsError {
+		t.Fatalf("add_story_node(illustration) failed: err=%v res=%#v", err, n2Res)
+	}
+	n2 := n2Res.StructuredContent.(map[string]any)["node"].(map[string]any)
+	if n2["x"] == urlNode["x"] && n2["y"] == urlNode["y"] {
+		t.Fatalf("second node stacked on exact same coordinates (%v, %v)", n2["x"], n2["y"])
 	}
 }
 

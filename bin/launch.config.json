@@ -1,6 +1,9 @@
 {
   "binaryName": "ghostwriter",
   "companions": [
-    "ghostwriter-rec"
+    {
+      "name": "ghostwriter-rec",
+      "os": ["darwin"]
+    }
   ]
 }

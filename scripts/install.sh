@@ -33,8 +33,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   echo "==> [3/4] Compiling native macOS microphone recorder (ghostwriter-rec)..."
   swiftc -O "${ROOT_DIR}/cmd/ghostwriter-rec/main.swift" -o "${ROOT_DIR}/bin/ghostwriter-rec"
 else
-  echo "==> [3/4] Compiling non-macOS recorder companion stub (ghostwriter-rec)..."
-  (cd "${ROOT_DIR}" && go build -o bin/ghostwriter-rec ./cmd/ghostwriter-rec)
+  echo "==> [3/4] Skipping macOS-only ghostwriter-rec companion on $(uname -s)."
+  rm -f "${ROOT_DIR}/bin/ghostwriter-rec"
 fi
 
 echo "==> [4/4] Installing plugin to ${PLUGIN_DIR}..."

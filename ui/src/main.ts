@@ -19,12 +19,14 @@ import { App } from '@modelcontextprotocol/ext-apps';
 import {
   applyHostContext,
   applyTheme,
-  attachDialogLightDismissFallback,
-  BindAbortedError,
-  BindTimeoutError,
-  formatConnectMessage,
-  generateBindToken,
-  waitForBindToken,
+  createInlineNoticeBanner,
+  createSettingsDialog,
+  createWorkspaceBindControl,
+  renderWorkspaceOverrideIndicator,
+  type InlineNoticeBannerHandle,
+  type SettingsDialogHandle,
+  type SettingsScope,
+  type WorkspaceBindControlHandle,
 } from '@danicat/mcp-app-kit-ui';
 import {
   BootstrapPayload,
@@ -32,6 +34,7 @@ import {
   EdgeStyle,
   Preferences,
   RecorderStatus,
+  SettingsSnapshot,
   SkillInfo,
   Story,
   StoryCluster,
@@ -54,14 +57,14 @@ import {
 } from './canvas';
 import { brandLogoSVG, icons } from './icons';
 
-const app = new App({ name: 'Ghostwriter', version: '0.2.2' }, {});
+const app = new App({ name: 'Ghostwriter', version: '0.2.3' }, {});
 
 let story: Story = {
   version: 1,
   revision: 0,
   id: 'init',
-  title: 'Loading…',
-  slug: 'loading',
+  title: 'Untitled Story',
+  slug: 'untitled-story',
   skills: [],
   folderPath: '',
   updatedAt: '',
@@ -73,9 +76,12 @@ let story: Story = {
 let stories: StorySummary[] = [];
 let availableSkills: SkillInfo[] = [];
 let workspaceDir = '';
-let workspaceInfo: WorkspaceInfo = { scopeKey: '', label: 'No project folder selected' };
-let needsWorkspace = false;
-let preferences: Preferences = { defaultFormat: 'short_story', snapToTimeline: true, showGrid: true };
+let workspaceBound = false;
+let isScratch = true;
+let scratchResourceUri = '';
+let workspaceInfo: WorkspaceInfo = { scopeKey: '', label: 'Unbound scratchpad' };
+let preferences: Preferences = { defaultFormat: 'short_story', snapToTimeline: true, showGrid: true, toolbarLayout: 'scroll' };
+let settingsSnapshot: SettingsSnapshot | null = null;
 let recorder: RecorderStatus = { available: false, backend: 'none', detail: 'Checking…', recording: false };
 
 const camera: Camera = { x: -40, y: 10, scale: 0.78 };
@@ -101,11 +107,12 @@ const MAX_UNDO = 60;
 let undoStack: Story[] = [];
 let redoStack: Story[] = [];
 
-type DrawerKind = 'none' | 'stories' | 'picker' | 'inspector' | 'materialise' | 'url' | 'cluster' | 'research' | 'illustrate' | 'task' | 'skills';
+type DrawerKind = 'none' | 'stories' | 'picker' | 'inspector' | 'materialise' | 'url' | 'cluster' | 'branch' | 'research' | 'illustrate' | 'task' | 'skills';
 type PickerFilter = 'all' | 'image' | 'video';
 
 let activeDrawer: DrawerKind = 'none';
-let pickerMode: 'file' | 'hero' | 'node-image' = 'file';
+let pickerMode: 'file' | 'hero' | 'node-image' | 'open-story' | 'save-story' | 'export-png' = 'file';
+let pickerReturnDrawer: DrawerKind = 'none';
 let pickerTargetId = '';
 let pickerFilter: PickerFilter = 'all';
 let pickerDir = '';
@@ -176,7 +183,13 @@ function pushUndo(): void {
   redoStack = [];
 }
 
+function hideTooltip(): void {
+  const tipEl = document.getElementById('tooltip-host');
+  if (tipEl) tipEl.style.display = 'none';
+}
+
 function showStatus(msg: string, duration = 2600): void {
+  hideTooltip();
   statusMsg = msg;
   updateStatusBanner();
   if (statusTimer) window.clearTimeout(statusTimer);
@@ -340,12 +353,6 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   const prevDir = story.folderPath;
   const sameStory = Boolean(hasLoadedStory && payload.story && payload.story.folderPath && payload.story.folderPath === prevDir);
   if (payload.story) {
-    if (connectAbortController) {
-      connectAbortController.abort();
-      connectAbortController = null;
-    }
-    connectInFlight = false;
-    needsWorkspace = false;
     story = payload.story;
     if (!story.skills) story.skills = [];
     if (!sameStory) {
@@ -353,33 +360,30 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
       undoStack = [];
       redoStack = [];
     }
-  } else if (payload.needsWorkspace) {
-    needsWorkspace = true;
-    workspaceDir = '';
-    story = {
-      version: 1,
-      revision: 0,
-      id: 'no-workspace',
-      title: 'Connect Workspace',
-      slug: '',
-      skills: [],
-      folderPath: '',
-      updatedAt: '',
-      timelines: [{ id: 'main', title: 'Sacred Timeline', forkT: 0, offsetY: 0, color: '#FDBA74' }],
-      nodes: [],
-      edges: [],
-      clusters: [],
-    };
   }
   if (payload.stories) stories = payload.stories;
   if (payload.availableSkills) availableSkills = payload.availableSkills;
   if (payload.workspaceDir !== undefined) workspaceDir = payload.workspaceDir;
   if (payload.workspaceInfo) workspaceInfo = payload.workspaceInfo;
+  if (payload.workspaceBound !== undefined) {
+    workspaceBound = Boolean(payload.workspaceBound);
+  } else if (payload.workspaceDir !== undefined) {
+    workspaceBound = Boolean(payload.workspaceDir);
+  }
+  if (payload.isScratch !== undefined) isScratch = Boolean(payload.isScratch);
+  if (payload.scratchResourceUri !== undefined) scratchResourceUri = payload.scratchResourceUri || '';
+  if (payload.settings !== undefined) settingsSnapshot = payload.settings || null;
   if (payload.preferences) {
     preferences = payload.preferences;
     if (preferences.defaultFormat) materialiseFormat = preferences.defaultFormat;
   }
   if (payload.recorder) recorder = payload.recorder;
+
+  syncWorkspaceBindControlState();
+  if (settingsDialog) {
+    settingsDialog.setWorkspaceBound(workspaceBound, workspaceInfo.label || workspaceDir);
+  }
+
   if (!sameStory) {
     selectedNodeId = null;
     selectedEdgeId = null;
@@ -464,9 +468,15 @@ function renderCanvasOnly(): void {
   }
 }
 
-async function exportTimelineAsPNG(): Promise<void> {
-  if (!story.folderPath) {
-    showStatus('Connect a workspace before exporting.', 3000);
+async function exportTimelineAsPNG(targetDir?: string): Promise<void> {
+  if (!story.folderPath && !targetDir) {
+    showStatus('No active story to export.', 3000);
+    return;
+  }
+  // In unbound scratch mode, never silently write into the hidden scratch folder:
+  // open a $HOME folder picker with Cancel first so the user chooses the real output path.
+  if (!workspaceBound && !targetDir) {
+    void openDirectoryPicker('export-png', '', 'all', '', 'none');
     return;
   }
   const svgEl = document.getElementById('canvas-svg') as SVGSVGElement | null;
@@ -590,10 +600,11 @@ async function exportTimelineAsPNG(): Promise<void> {
     const filename = `${slug}-timeline.png`;
     const saved = await callTool<{ absPath: string; filename: string }>('app_export_image', {
       storyDir: story.folderPath,
+      targetDir: targetDir || '',
       filename,
       data: pngDataUrl,
     });
-    showStatus(`Exported ${saved.filename} (${canvas.width}×${canvas.height}) to story folder.`, 4500);
+    showStatus(`Exported ${saved.filename} (${canvas.width}×${canvas.height}) → ${saved.absPath}`, 6000);
   } catch (err: any) {
     showStatus(`Export failed: ${err.message}`, 5000);
   }
@@ -605,6 +616,78 @@ function escapeHtml(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+function formatPathHtml(rawPath: string): string {
+  // Insert <wbr> after slash boundaries so long paths wrap cleanly between segments
+  // instead of splitting words mid-segment (e.g. "ghostwri/ter").
+  return escapeHtml(rawPath).replace(/([/\\])/g, '$1<wbr>');
+}
+
+function buildMicOptionsHtml(savedMicId: string): string {
+  const devices = recorder.devices || [];
+  const defaultDev = devices.find((d) => d.isDefault);
+  const effectiveSaved = savedMicId && defaultDev && savedMicId === defaultDev.id ? '' : savedMicId;
+  const savedMissing = Boolean(effectiveSaved && !devices.some((d) => d.id === effectiveSaved));
+  const defaultLabel = defaultDev ? `System Default (${defaultDev.name})` : 'System Default';
+  // Deduplicate: do not repeat the default device as a second "(Default)" entry below System Default.
+  const nonDefaultDevices = devices.filter((d) => !d.isDefault);
+  return [
+    `<option value="" ${effectiveSaved === '' ? 'selected' : ''}>${escapeHtml(defaultLabel)}</option>`,
+    ...nonDefaultDevices.map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === effectiveSaved ? 'selected' : ''}>${escapeHtml(d.name)}</option>`),
+    ...(savedMissing ? [`<option value="${escapeHtml(effectiveSaved)}" selected>Saved microphone (disconnected)</option>`] : []),
+  ].join('');
+}
+
+let voiceDevicesProbed = false;
+async function ensureVoiceDevicesLoaded(): Promise<void> {
+  if (voiceDevicesProbed && (recorder.devices?.length || 0) > 0) return;
+  voiceDevicesProbed = true;
+  try {
+    const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
+    if (st?.recorder) {
+      recorder = st.recorder;
+      if (activeDrawer === 'inspector') renderDrawer();
+    }
+  } catch {
+    voiceDevicesProbed = false;
+  }
+}
+
+function nextClusterName(): string {
+  const existing = new Set(story.clusters.map((c) => c.title.toLowerCase()));
+  let n = story.clusters.length + 1;
+  while (existing.has(`cluster ${n}`)) n++;
+  return `Cluster ${n}`;
+}
+
+function nextBranchName(): string {
+  const branchCount = story.timelines.filter((t) => t.id !== 'main').length;
+  const existing = new Set(story.timelines.map((t) => t.title.toLowerCase()));
+  let n = branchCount + 1;
+  while (existing.has(`branch ${n}`)) n++;
+  return `Branch ${n}`;
+}
+
+function avoidNodeCollisionLocal(x: number, y: number): { x: number; y: number } {
+  const minDX = 90;
+  const minDY = 64;
+  let cx = x;
+  let cy = y;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const hits = story.nodes.some((n) => Math.abs(n.x - cx) < minDX && Math.abs(n.y - cy) < minDY);
+    if (!hits) return { x: cx, y: cy };
+    cx += 60;
+    cy += attempt % 2 === 0 ? 48 : -48;
+  }
+  return { x: cx, y: cy };
 }
 
 function storySkills(): string[] {
@@ -772,23 +855,32 @@ function startNewNoteDraft(opts?: { x?: number; y?: number }): void {
 function addNodeToCanvas(partial: Partial<StoryNode>, openInspector = false): StoryNode {
   resolveDraftNewNode(false);
   pushUndo();
+  const timelineId = partial.timelineId !== undefined ? partial.timelineId : 'main';
   const t = Math.min(92, Math.max(8, (story.nodes.length + 1) * 14));
   const dir = story.nodes.length % 2 === 0 ? -1 : 1;
+  const baseX = partial.x ?? (SPINE_X0 + (t / 100) * spineWidth(story));
+  const baseY = partial.y ?? (SPINE_Y + dir * 115);
+  const placed = (partial.x === undefined || partial.y === undefined)
+    ? avoidNodeCollisionLocal(baseX, baseY)
+    : { x: baseX, y: baseY };
+  const computedT = timelineId
+    ? (partial.timelineT ?? Math.min(96, Math.max(4, ((placed.x - SPINE_X0) / spineWidth(story)) * 100)))
+    : 0;
   const node: StoryNode = {
     id: genId('node'),
     kind: partial.kind || 'note',
     title: partial.title || 'New Note',
     body: partial.body || '',
-    url: partial.url || '',
+    url: partial.url ? normalizeUrl(partial.url) : '',
     assetRelPath: partial.assetRelPath,
     assetAbsPath: partial.assetAbsPath,
     mimeType: partial.mimeType,
     sizeBytes: partial.sizeBytes,
     durationSec: partial.durationSec,
-    timelineId: partial.timelineId !== undefined ? partial.timelineId : 'main',
-    timelineT: partial.timelineT ?? t,
-    x: partial.x ?? SPINE_X0 + (t / 100) * spineWidth(story),
-    y: partial.y ?? SPINE_Y + dir * 115,
+    timelineId,
+    timelineT: computedT,
+    x: placed.x,
+    y: placed.y,
     clusterId: partial.clusterId,
     tags: partial.tags || [],
     createdAt: new Date().toISOString(),
@@ -904,14 +996,17 @@ async function toggleRecordingForNode(targetNodeId?: string): Promise<void> {
 }
 
 async function openDirectoryPicker(
-  mode: 'file' | 'hero' | 'node-image',
+  mode: 'file' | 'hero' | 'node-image' | 'open-story' | 'save-story' | 'export-png',
   startDir?: string,
   filter: PickerFilter = 'all',
   targetId = '',
+  returnDrawer: DrawerKind = 'none',
 ): Promise<void> {
+  hideTooltip();
   pickerMode = mode;
   pickerFilter = filter;
   pickerTargetId = targetId;
+  pickerReturnDrawer = returnDrawer;
   activeDrawer = 'picker';
   try {
     const res = await callTool<{ dir: string; parent: string; entries: DirEntry[] }>('app_browse_dir', {
@@ -976,9 +1071,14 @@ function buildCanonicalEnvelope(
   extraContext?: string,
   explicitTarget?: string,
   omitSelectedTarget = false,
+  resourceUri?: string,
 ): string {
   const lines: string[] = [`[Ghostwriter · ${contextType}]`];
   if (userNote.trim()) lines.push(userNote.trim());
+  const effectiveResourceUri = resourceUri || (isScratch ? scratchResourceUri : '');
+  if (effectiveResourceUri) {
+    lines.push(`Resource: ${effectiveResourceUri}`);
+  }
   lines.push(`File: ${manifestPath || `${story.folderPath}/story.json`}`);
   if (workspaceInfo.isWorktree) {
     lines.push(`Worktree: ${workspaceInfo.branch || 'detached'} (linked)`);
@@ -1008,7 +1108,7 @@ function refreshHostCapabilities(): void {
 async function dispatchAgentMessage(envelope: string, successStatus: string): Promise<boolean> {
   refreshHostCapabilities();
   if (!hostCanMessage) {
-    showStatus('Cannot send: no conversation is attached to this Ghostwriter pane. Open Ghostwriter from a project chat, or start a conversation first.', 6000);
+    showStatus('Cannot send: no conversation is attached to this Ghostwriter pane. Open Ghostwriter inside an Antigravity conversation to send tasks or materialise.', 6000);
     renderZone4();
     return false;
   }
@@ -1026,74 +1126,111 @@ async function dispatchAgentMessage(envelope: string, successStatus: string): Pr
   }
 }
 
-let connectInFlight = false;
-let connectAbortController: AbortController | null = null;
+const bindErrorHost = document.createElement('div');
+bindErrorHost.className = 'bind-error-host';
 
-async function triggerConnectWorkspace(): Promise<void> {
-  if (connectInFlight) return;
-  let bindToken: string;
-  let envelope: string;
-  try {
-    bindToken = generateBindToken();
-    envelope = formatConnectMessage('Ghostwriter', 'open_ghostwriter', bindToken);
-  } catch (err: any) {
-    showStatus(`Could not connect workspace: ${err?.message || String(err)}.`, 6500);
-    return;
-  }
+const bindNoticeBanner: InlineNoticeBannerHandle = createInlineNoticeBanner();
 
-  connectAbortController?.abort();
-  const abortController = new AbortController();
-  connectAbortController = abortController;
-  connectInFlight = true;
-  renderAll();
+let workspaceBindControl: WorkspaceBindControlHandle<BootstrapPayload & { workspace: string }> | null = null;
 
-  const sent = await dispatchAgentMessage(envelope, 'Connecting active workspace…');
-  if (!sent) {
-    if (connectAbortController === abortController) {
-      connectAbortController = null;
-      connectInFlight = false;
-      renderAll();
-    }
-    return;
-  }
+function ensureWorkspaceBindControl(): WorkspaceBindControlHandle<BootstrapPayload & { workspace: string }> {
+  if (workspaceBindControl) return workspaceBindControl;
+  workspaceBindControl = createWorkspaceBindControl<BootstrapPayload & { workspace: string }>({
+    appName: 'Ghostwriter',
+    entrypointTool: 'open_ghostwriter',
+    canSendMessage: hostCanMessage,
+    unboundMode: 'scratch-resource',
+    lockTarget: root,
+    errorContainer: bindErrorHost,
+    allowRebind: false,
+    initialState: {
+      bound: workspaceBound,
+      workspace: workspaceDir || undefined,
+      repoName: workspaceInfo.label || undefined,
+      branch: workspaceInfo.branch || undefined,
+      isLinkedWorktree: Boolean(workspaceInfo.isWorktree),
+    },
+    sendMessage: async (text) => {
+      bindNoticeBanner.hide();
+      refreshHostCapabilities();
+      if (!hostCanMessage) {
+        return { isError: true };
+      }
+      return await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] });
+    },
+    callWaitTool: async ({ bind_token, timeout_ms }) => {
+      const res = await callTool<BootstrapPayload & { status?: string; bound?: boolean; reason?: string; workspace?: string }>(
+        'app_claim_workspace_bind',
+        { bind_token, timeout_ms },
+      );
+      if (res?.status === 'rejected') {
+        return {
+          status: 'rejected',
+          reason: res.reason || 'No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.',
+        };
+      }
+      if (res?.bound && res.story) {
+        return {
+          status: 'bound',
+          payload: { ...res, workspace: res.workspace || res.workspaceDir || '' },
+        };
+      }
+      return { status: 'pending' };
+    },
+    onBound: (payload) => {
+      bindNoticeBanner.hide();
+      applyBootstrap(payload);
+      showStatus(`Connected to ${workspaceInfo.label}.`);
+    },
+    onError: (err) => {
+      bindNoticeBanner.show({
+        tone: 'warning',
+        message: err.message || 'No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.',
+        actions: [
+          {
+            label: 'Retry',
+            variant: 'default',
+            onClick: () => {
+              bindNoticeBanner.hide();
+              void ensureWorkspaceBindControl().startBind();
+            },
+          },
+        ],
+        dismissible: true,
+      });
+    },
+  });
+  return workspaceBindControl;
+}
 
-  try {
-    const payload = await waitForBindToken<BootstrapPayload>({
-      token: bindToken,
-      burstMs: 12000,
-      maxWaitMs: 60000,
-      signal: abortController.signal,
-      callWaitTool: async ({ bind_token, timeout_ms }) => {
-        const res = await callTool<BootstrapPayload & { bound?: boolean }>('app_claim_workspace_bind', {
-          bind_token,
-          timeout_ms,
-        });
-        if (res?.bound && res.story) {
-          return { status: 'bound', payload: res };
-        }
-        return { status: 'pending' };
-      },
+function syncWorkspaceBindControlState(): void {
+  const ctrl = ensureWorkspaceBindControl();
+  ctrl.setCanSendMessage(hostCanMessage);
+  const repoName = workspaceDir
+    ? (workspaceDir.split(/[\\/]/).filter(Boolean).pop() || workspaceInfo.label)
+    : undefined;
+  if (workspaceBound && ctrl.isBinding()) {
+    ctrl.notifyExternalBound({
+      story,
+      stories,
+      availableSkills,
+      workspaceDir,
+      workspaceInfo,
+      workspaceBound: true,
+      preferences,
+      settings: settingsSnapshot,
+      recorder,
+      workspace: workspaceDir,
     });
-    if (abortController.signal.aborted || !needsWorkspace) return;
-    connectAbortController = null;
-    connectInFlight = false;
-    applyBootstrap(payload);
-    showStatus(`Connected to ${workspaceInfo.label}.`);
-  } catch (err: any) {
-    if (connectAbortController === abortController) {
-      connectAbortController = null;
-    }
-    if (err instanceof BindAbortedError || abortController.signal.aborted || !needsWorkspace) {
-      return;
-    }
-    connectInFlight = false;
-    renderAll();
-    if (err instanceof BindTimeoutError) {
-      showStatus('Workspace connection timed out. Click Connect Workspace to retry or open the tool card in chat.', 6500);
-      return;
-    }
-    showStatus(`Could not connect workspace: ${err?.message || String(err)}. Click Connect Workspace to retry or open the tool card in chat.`, 6500);
+    return;
   }
+  ctrl.setState({
+    bound: workspaceBound,
+    workspace: workspaceDir || undefined,
+    repoName,
+    branch: workspaceInfo.branch || undefined,
+    isLinkedWorktree: Boolean(workspaceInfo.isWorktree),
+  });
 }
 
 async function triggerResearchForNode(node: StoryNode): Promise<void> {
@@ -1120,7 +1257,7 @@ async function handleMaterialiseSubmit(): Promise<void> {
   try {
     showStatus('Writing materialise manifest…', 0);
     const activeSkills = storySkills();
-    const res = await callTool<{ story?: Story; manifestPath: string; manifest: any }>('app_materialise', {
+    const res = await callTool<{ story?: Story; manifestPath: string; manifestResourceUri?: string; manifest: any }>('app_materialise', {
       story,
       baseRevision: story.revision || 0,
       targetFormat: materialiseFormat,
@@ -1162,6 +1299,7 @@ async function handleMaterialiseSubmit(): Promise<void> {
       `${story.timelines.length} timeline(s), ${story.nodes.length} node(s), ${assetCount} local asset file(s), ${story.edges.length} edge(s).`,
       undefined,
       true,
+      res.manifestResourceUri,
     );
 
     const sent = await dispatchAgentMessage(envelope, 'Sent to Antigravity to materialise.');
@@ -1372,7 +1510,7 @@ function renderZone4(): void {
   if (!z4) return;
   if (!hostCanMessage && !hostCanContext) {
     z4.style.display = 'flex';
-    z4.innerHTML = `<div style="font-size:11px;color:var(--ui-text-muted);padding:4px 8px">No active conversation bound to this window. Open Ghostwriter from a project chat to send tasks or materialise.</div>`;
+    z4.innerHTML = `<div style="font-size:11px;color:var(--ui-text-muted);padding:4px 8px">No active conversation bound to this window. Open Ghostwriter inside an Antigravity conversation to send tasks or materialise.</div>`;
     return;
   }
   z4.style.display = 'flex';
@@ -1474,6 +1612,7 @@ function bindSkillChipsSection(host: HTMLElement, idPrefix: string): void {
 }
 
 function renderDrawer(): void {
+  hideTooltip();
   if (draftNewNodeId && (activeDrawer !== 'inspector' || selectedNodeId !== draftNewNodeId)) {
     resolveDraftNewNode(false);
     renderCanvasOnly();
@@ -1619,14 +1758,19 @@ function renderDrawer(): void {
               </select>
             </div>
           ` : ''}
+          <label class="run-now-check">
+            <input type="checkbox" id="ill-run-now"/>
+            <span>Run immediately (generate with Host AI)</span>
+          </label>
           <div class="row">
-            <button class="btn-primary" id="btn-ill-run" style="flex:1">${icons.illustrate(14)}<span>Add &amp; Generate</span></button>
-            <button class="btn-secondary" id="btn-ill-only">Add Card</button>
+            <button class="btn-primary" id="btn-ill-add" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-ill-cancel">Cancel</button>
           </div>
         </div>
       </div>
     `;
     document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-ill-cancel')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
     host.querySelectorAll('[data-ill-style]').forEach((el) => {
       el.addEventListener('click', () => {
         illustrateStyle = (el as HTMLElement).dataset.illStyle || 'diagram';
@@ -1639,17 +1783,18 @@ function renderDrawer(): void {
         renderDrawer();
       });
     });
-    const createIllNode = () => {
+    document.getElementById('btn-ill-add')?.addEventListener('click', () => {
       const title = (document.getElementById('ill-title') as HTMLInputElement).value.trim();
       if (!title) {
         showStatus('Enter an illustration or diagram title first.');
-        return null;
+        return;
       }
       const body = (document.getElementById('ill-brief') as HTMLTextAreaElement).value.trim();
       const timelineId = (document.getElementById('ill-timeline') as HTMLSelectElement).value;
       const clusterEl = document.getElementById('ill-cluster') as HTMLSelectElement | null;
       const clusterId = clusterEl ? clusterEl.value : '';
-      return addNodeToCanvas({
+      const runNow = Boolean((document.getElementById('ill-run-now') as HTMLInputElement | null)?.checked);
+      const node = addNodeToCanvas({
         kind: 'illustration',
         title,
         body,
@@ -1657,11 +1802,7 @@ function renderDrawer(): void {
         clusterId,
         tags: ['nano-banana-3', illustrateStyle, `aspect:${illustrateAspect}`],
       });
-    };
-    document.getElementById('btn-ill-only')?.addEventListener('click', () => { createIllNode(); });
-    document.getElementById('btn-ill-run')?.addEventListener('click', () => {
-      const node = createIllNode();
-      if (node) void triggerIllustrateForNode(node);
+      if (runNow && node) void triggerIllustrateForNode(node);
     });
     return;
   }
@@ -1699,34 +1840,36 @@ function renderDrawer(): void {
               </select>
             </div>
           ` : ''}
-          <div style="font-size:11px;color:var(--ui-text-muted)">Run now to transform the canvas immediately, or queue it so Materialise runs it automatically in a batch.</div>
+          <label class="run-now-check">
+            <input type="checkbox" id="task-run-now"/>
+            <span>Run immediately (otherwise queued for Materialise)</span>
+          </label>
           <div class="row">
-            <button class="btn-primary" id="btn-task-run" style="flex:1">${icons.task(14)}<span>Add &amp; Run Now</span></button>
-            <button class="btn-secondary" id="btn-task-queue">Queue Card</button>
+            <button class="btn-primary" id="btn-task-add" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-task-cancel">Cancel</button>
           </div>
         </div>
       </div>
     `;
     document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
-    const createTaskNode = () => {
+    document.getElementById('btn-task-cancel')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-task-add')?.addEventListener('click', () => {
       const title = (document.getElementById('task-title') as HTMLInputElement).value.trim();
       if (!title) {
         showStatus('Enter a task title first.');
-        return null;
+        return;
       }
       const body = (document.getElementById('task-body') as HTMLTextAreaElement).value.trim();
       const timelineId = (document.getElementById('task-timeline') as HTMLSelectElement).value;
       const clusterEl = document.getElementById('task-cluster') as HTMLSelectElement | null;
       const clusterId = clusterEl ? clusterEl.value : '';
-      return addNodeToCanvas({ kind: 'task', title, body, timelineId, clusterId });
-    };
-    document.getElementById('btn-task-queue')?.addEventListener('click', () => {
-      const node = createTaskNode();
-      if (node) showStatus('Task card queued on canvas (connect it or run anytime).');
-    });
-    document.getElementById('btn-task-run')?.addEventListener('click', () => {
-      const node = createTaskNode();
-      if (node) void triggerTaskForNode(node);
+      const runNow = Boolean((document.getElementById('task-run-now') as HTMLInputElement | null)?.checked);
+      const node = addNodeToCanvas({ kind: 'task', title, body, timelineId, clusterId });
+      if (runNow && node) {
+        void triggerTaskForNode(node);
+      } else if (node) {
+        showStatus('Task card added to canvas.');
+      }
     });
     return;
   }
@@ -1764,35 +1907,42 @@ function renderDrawer(): void {
               </select>
             </div>
           ` : ''}
+          <label class="run-now-check">
+            <input type="checkbox" id="res-run-now"/>
+            <span>Run immediately (dispatch research to Host AI)</span>
+          </label>
           <div class="row">
-            <button class="btn-primary" id="btn-research-run" style="flex:1">${icons.search(14)}<span>Add &amp; Research</span></button>
-            <button class="btn-secondary" id="btn-research-only">Add Card</button>
+            <button class="btn-primary" id="btn-research-add" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-research-cancel">Cancel</button>
           </div>
         </div>
       </div>
     `;
     document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
-    const createResearchNode = () => {
+    document.getElementById('btn-research-cancel')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-research-add')?.addEventListener('click', () => {
       const title = (document.getElementById('res-topic') as HTMLInputElement).value.trim();
       if (!title) {
         showStatus('Enter a research topic first.');
-        return null;
+        return;
       }
       const body = (document.getElementById('res-notes') as HTMLTextAreaElement).value.trim();
       const timelineId = (document.getElementById('res-timeline') as HTMLSelectElement).value;
       const clusterEl = document.getElementById('res-cluster') as HTMLSelectElement | null;
       const clusterId = clusterEl ? clusterEl.value : '';
-      return addNodeToCanvas({ kind: 'research', title, body, timelineId, clusterId });
-    };
-    document.getElementById('btn-research-only')?.addEventListener('click', () => { createResearchNode(); });
-    document.getElementById('btn-research-run')?.addEventListener('click', () => {
-      const node = createResearchNode();
-      if (node) void triggerResearchForNode(node);
+      const runNow = Boolean((document.getElementById('res-run-now') as HTMLInputElement | null)?.checked);
+      const node = addNodeToCanvas({ kind: 'research', title, body, timelineId, clusterId });
+      if (runNow && node) void triggerResearchForNode(node);
     });
     return;
   }
 
   if (activeDrawer === 'stories') {
+    const liveStories = stories.map((st) => (
+      st.folderPath === story.folderPath
+        ? { ...st, title: story.title, nodeCount: story.nodes.length, updatedAt: story.updatedAt }
+        : st
+    ));
     host.innerHTML = `
       <div class="inline-drawer drawer-left">
         <div class="drawer-header">
@@ -1801,7 +1951,12 @@ function renderDrawer(): void {
         </div>
         <div class="drawer-body">
           <div class="readonly-pill">
-            <strong>Workspace:</strong> ${escapeHtml(workspaceInfo.label)}
+            <strong>${workspaceBound ? 'Workspace' : 'Mode'}:</strong> ${escapeHtml(workspaceInfo.label)}
+            ${story.folderPath ? `<div class="path-text">${formatPathHtml(story.folderPath)}</div>` : ''}
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn-secondary" id="btn-open-story-bundle" style="flex:1">${icons.folder(13)} Open Bundle…</button>
+            <button class="btn-secondary" id="btn-save-story-as" style="flex:1">${icons.file(13)} Save Copy As…</button>
           </div>
           <div class="field">
             <label>Rename Current Story</label>
@@ -1819,12 +1974,12 @@ function renderDrawer(): void {
             </div>
           </div>
           <div class="field">
-            <label>Available Stories (${stories.length})</label>
-            ${stories.map((st) => `
+            <label>Available Stories (${liveStories.length})</label>
+            ${liveStories.map((st) => `
               <div class="list-item ${st.folderPath === story.folderPath ? 'active' : ''}" data-story-dir="${escapeHtml(st.folderPath)}">
                 <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   <strong>${escapeHtml(st.title)}</strong>
-                  <div style="font-size:11px;color:var(--ui-text-muted)">${st.nodeCount} nodes · ${st.scope === 'recent' && st.projectName ? `${escapeHtml(st.projectName)} · recent` : escapeHtml(st.scope)}</div>
+                  <div style="font-size:11px;color:var(--ui-text-muted)">${st.nodeCount} ${st.nodeCount === 1 ? 'node' : 'nodes'} · ${st.scope === 'recent' && st.projectName ? `${escapeHtml(st.projectName)} · recent` : escapeHtml(st.scope)}</div>
                 </div>
               </div>
             `).join('') || '<div style="font-size:12px;color:var(--ui-text-muted)">No stories yet.</div>'}
@@ -1866,6 +2021,12 @@ function renderDrawer(): void {
         void doRename();
       }
     });
+    document.getElementById('btn-open-story-bundle')?.addEventListener('click', () => {
+      void openDirectoryPicker('open-story', workspaceDir || '', 'all', '', 'stories');
+    });
+    document.getElementById('btn-save-story-as')?.addEventListener('click', () => {
+      void openDirectoryPicker('save-story', workspaceDir || '', 'all', '', 'stories');
+    });
     document.getElementById('btn-create-story')?.addEventListener('click', async () => {
       const inp = document.getElementById('new-story-title') as HTMLInputElement;
       const title = inp.value.trim() || 'Untitled Story';
@@ -1894,16 +2055,25 @@ function renderDrawer(): void {
   }
 
   if (activeDrawer === 'picker') {
-    const title = pickerMode === 'hero'
-      ? 'Attach Timeline Hero Image'
-      : pickerMode === 'node-image'
-        ? 'Attach Image to Card'
-        : pickerFilter === 'image'
-          ? 'Attach Image'
-          : pickerFilter === 'video'
-            ? 'Attach Video'
-            : 'Attach Local File';
-    const visibleEntries = pickerEntries.filter(matchesPickerFilter);
+    const title = pickerMode === 'open-story'
+      ? 'Open Story Bundle (*.ghostwriter)'
+      : pickerMode === 'save-story'
+        ? 'Save Story Copy As…'
+        : pickerMode === 'export-png'
+          ? 'Export Timeline PNG To…'
+          : pickerMode === 'hero'
+            ? 'Attach Timeline Hero Image'
+            : pickerMode === 'node-image'
+              ? 'Attach Image to Card'
+              : pickerFilter === 'image'
+                ? 'Attach Image'
+                : pickerFilter === 'video'
+                  ? 'Attach Video'
+                  : 'Attach Local File';
+    const isFolderPicker = pickerMode === 'open-story' || pickerMode === 'save-story' || pickerMode === 'export-png';
+    const visibleEntries = isFolderPicker
+      ? pickerEntries.filter((e) => e.isDir)
+      : pickerEntries.filter(matchesPickerFilter);
 
     host.innerHTML = `
       <div class="inline-drawer drawer-left">
@@ -1912,6 +2082,24 @@ function renderDrawer(): void {
           <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
         </div>
         <div class="drawer-body">
+          ${pickerMode === 'save-story' ? `
+            <div class="row" style="gap:6px">
+              <button class="btn-primary" id="picker-save-here" style="flex:1">${icons.check(14)} Save "${escapeHtml(story.title)}" Here</button>
+              <button class="btn-secondary" id="picker-cancel">Cancel</button>
+            </div>
+          ` : ''}
+          ${pickerMode === 'export-png' ? `
+            <div class="row" style="gap:6px">
+              <button class="btn-primary" id="picker-export-here" style="flex:1">${icons.exportImage(14)} Export PNG Here</button>
+              <button class="btn-secondary" id="picker-cancel">Cancel</button>
+            </div>
+          ` : ''}
+          ${pickerMode === 'open-story' ? `
+            <div class="row-between">
+              <span style="font-size:11px;color:var(--ui-text-muted)">Select a <code>*.ghostwriter</code> folder to open.</span>
+              <button class="btn-secondary" id="picker-cancel" style="padding:3px 8px;font-size:11px">Cancel</button>
+            </div>
+          ` : ''}
           ${pickerMode === 'file' ? `
             <div class="row">
               <button class="skill-chip ${pickerFilter === 'all' ? 'active' : ''}" data-pfilter="all">All</button>
@@ -1920,18 +2108,18 @@ function renderDrawer(): void {
             </div>
           ` : ''}
           <div class="row-between">
-            <span style="font-size:11px;color:var(--ui-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(pickerDir)}">${escapeHtml(pickerDir)}</span>
-            ${pickerParent ? `<button class="btn-secondary" id="picker-up" style="padding:3px 7px;font-size:11px">${icons.chevronUp(12)} Up</button>` : ''}
+            <span class="path-text" style="margin-top:0;min-width:0;flex:1" title="${escapeHtml(pickerDir)}">${formatPathHtml(pickerDir)}</span>
+            ${pickerParent ? `<button class="btn-secondary" id="picker-up" style="padding:3px 7px;font-size:11px;flex-shrink:0">${icons.chevronUp(12)} Up</button>` : ''}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;max-height:240px;overflow-y:auto">
             ${visibleEntries.map((ent) => `
-              <div class="list-item" data-path="${escapeHtml(ent.path)}" data-isdir="${ent.isDir ? '1' : '0'}">
+              <div class="list-item" data-path="${escapeHtml(ent.path)}" data-isdir="${ent.isDir ? '1' : '0'}" data-isstory="${ent.isStory ? '1' : '0'}">
                 <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   ${ent.isDir ? icons.folder(14) : (pickerFilter === 'image' ? icons.image(14) : pickerFilter === 'video' ? icons.video(14) : icons.file(14))}
                   <span>${escapeHtml(ent.name)}</span>
                 </span>
               </div>
-            `).join('') || '<div style="font-size:12px;color:var(--ui-text-muted)">No matching files in this folder.</div>'}
+            `).join('') || `<div style="font-size:12px;color:var(--ui-text-muted)">${isFolderPicker ? 'No subfolders here.' : 'No matching files in this folder.'}</div>`}
           </div>
           ${pickerMode === 'file' && (pickerFilter === 'image' || pickerFilter === 'video') ? `
             <div class="section-divider"></div>
@@ -1946,14 +2134,42 @@ function renderDrawer(): void {
         </div>
       </div>
     `;
-    document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    const closePicker = () => {
+      activeDrawer = pickerReturnDrawer;
+      pickerReturnDrawer = 'none';
+      renderDrawer();
+    };
+    document.getElementById('drawer-close')?.addEventListener('click', closePicker);
+    document.getElementById('picker-cancel')?.addEventListener('click', closePicker);
     host.querySelectorAll('[data-pfilter]').forEach((el) => {
       el.addEventListener('click', () => {
         pickerFilter = ((el as HTMLElement).dataset.pfilter as PickerFilter) || 'all';
         renderDrawer();
       });
     });
-    document.getElementById('picker-up')?.addEventListener('click', () => void openDirectoryPicker(pickerMode, pickerParent, pickerFilter));
+    document.getElementById('picker-up')?.addEventListener('click', () => void openDirectoryPicker(pickerMode, pickerParent, pickerFilter, pickerTargetId, pickerReturnDrawer));
+    document.getElementById('picker-export-here')?.addEventListener('click', async () => {
+      if (!pickerDir) return;
+      const dest = pickerDir;
+      activeDrawer = 'none';
+      pickerReturnDrawer = 'none';
+      renderDrawer();
+      await exportTimelineAsPNG(dest);
+    });
+    document.getElementById('picker-save-here')?.addEventListener('click', async () => {
+      if (!pickerDir) return;
+      try {
+        const res = await callTool<BootstrapPayload & { savedPath?: string }>('app_save_story_as', {
+          story,
+          targetDir: pickerDir,
+        });
+        activeDrawer = 'none';
+        applyBootstrap(res);
+        showStatus(`Saved story to ${res.savedPath || story.folderPath}`, 5000);
+      } catch (err: any) {
+        showStatus(`Save failed: ${err.message}`, 5000);
+      }
+    });
     document.getElementById('picker-add-url')?.addEventListener('click', () => {
       const url = (document.getElementById('picker-media-url') as HTMLInputElement).value.trim();
       if (!url) return;
@@ -1965,8 +2181,20 @@ function renderDrawer(): void {
       el.addEventListener('click', async () => {
         const p = (el as HTMLElement).dataset.path!;
         const isDir = (el as HTMLElement).dataset.isdir === '1';
+        const isStory = (el as HTMLElement).dataset.isstory === '1';
+        if (pickerMode === 'open-story' && isStory) {
+          try {
+            const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: p });
+            activeDrawer = 'none';
+            applyBootstrap(res);
+            showStatus(`Opened ${res.story?.title || p}`);
+          } catch (err: any) {
+            showStatus(`Open failed: ${err.message}`, 4500);
+          }
+          return;
+        }
         if (isDir) {
-          void openDirectoryPicker(pickerMode, p, pickerFilter, pickerTargetId);
+          void openDirectoryPicker(pickerMode, p, pickerFilter, pickerTargetId, pickerReturnDrawer);
           return;
         }
         if (pickerMode === 'hero' && pickerTargetId) {
@@ -2051,22 +2279,93 @@ function renderDrawer(): void {
             <label>Notes (optional)</label>
             <textarea id="url-body" placeholder="Why this link matters to the story…"></textarea>
           </div>
-          <button class="btn-primary" id="btn-add-url">Add to Canvas</button>
+          <div class="row">
+            <button class="btn-primary" id="btn-add-url" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-cancel-url">Cancel</button>
+          </div>
         </div>
       </div>
     `;
     document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-cancel-url')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
     document.getElementById('btn-add-url')?.addEventListener('click', () => {
-      const url = (document.getElementById('url-href') as HTMLInputElement).value.trim();
-      if (!url) return;
-      const title = (document.getElementById('url-title') as HTMLInputElement).value.trim() || url;
+      const rawUrl = (document.getElementById('url-href') as HTMLInputElement).value.trim();
+      if (!rawUrl) return;
+      const url = normalizeUrl(rawUrl);
+      const title = (document.getElementById('url-title') as HTMLInputElement).value.trim() || rawUrl;
       const body = (document.getElementById('url-body') as HTMLTextAreaElement).value.trim();
       addNodeToCanvas({ kind: 'url', title, url, body });
     });
     return;
   }
 
+  if (activeDrawer === 'branch') {
+    const defaultBranchTitle = nextBranchName();
+    host.innerHTML = `
+      <div class="inline-drawer drawer-right">
+        <div class="drawer-header">
+          <span>Add Timeline Branch</span>
+          <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+        </div>
+        <div class="drawer-body">
+          <div class="field">
+            <label>Branch Title</label>
+            <input id="br-title" type="text" value="${escapeHtml(defaultBranchTitle)}"/>
+          </div>
+          <div class="field">
+            <label>Fork Point (<span id="br-fork-val">35</span>%)</label>
+            <input id="br-fork" type="range" min="5" max="90" value="35"/>
+          </div>
+          <div class="field">
+            <label>Narrative Arc (optional)</label>
+            <textarea id="br-narrative" placeholder="Describe how this branch or subplot weaves into the Sacred Timeline…"></textarea>
+          </div>
+          <div class="row">
+            <button class="btn-primary" id="btn-create-branch" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-cancel-branch">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-cancel-branch')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('br-fork')?.addEventListener('input', (e) => {
+      const lbl = document.getElementById('br-fork-val');
+      if (lbl) lbl.textContent = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById('btn-create-branch')?.addEventListener('click', () => {
+      pushUndo();
+      const title = (document.getElementById('br-title') as HTMLInputElement).value.trim() || defaultBranchTitle;
+      const forkT = Number((document.getElementById('br-fork') as HTMLInputElement).value) || 35;
+      const narrative = (document.getElementById('br-narrative') as HTMLTextAreaElement).value.trim();
+      const palette = ['#86EFAC', '#C7D2FE', '#FDA4AF', '#FEF08A', '#99F6E4'];
+      const branchIdx = story.timelines.filter((t) => t.id !== 'main').length;
+      const sign = branchIdx % 2 === 0 ? -1 : 1;
+      const offsetY = sign * (145 + Math.floor(branchIdx / 2) * 110);
+      const tl: Timeline = {
+        id: genId('tl'),
+        title,
+        narrative,
+        parentId: 'main',
+        forkT,
+        offsetY,
+        color: palette[branchIdx % palette.length],
+      };
+      story.timelines.push(tl);
+      selectedTimelineId = tl.id;
+      selectedNodeId = null;
+      selectedEdgeId = null;
+      selectedClusterId = null;
+      activeDrawer = 'none';
+      persistStory(true);
+      renderAll();
+      showStatus(`Added branch "${title}".`);
+    });
+    return;
+  }
+
   if (activeDrawer === 'cluster') {
+    const defaultClusterTitle = nextClusterName();
     host.innerHTML = `
       <div class="inline-drawer drawer-right">
         <div class="drawer-header">
@@ -2076,7 +2375,7 @@ function renderDrawer(): void {
         <div class="drawer-body">
           <div class="field">
             <label>Cluster Name</label>
-            <input id="cl-title" type="text" placeholder="e.g. Characters, Patterns, Act II"/>
+            <input id="cl-title" type="text" value="${escapeHtml(defaultClusterTitle)}" placeholder="e.g. Characters, Patterns, Act II"/>
           </div>
           <div class="field">
             <label>Accent Color</label>
@@ -2095,14 +2394,18 @@ function renderDrawer(): void {
               ${story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
             </select>
           </div>
-          <button class="btn-primary" id="btn-create-cluster">Create Cluster</button>
+          <div class="row">
+            <button class="btn-primary" id="btn-create-cluster" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+            <button class="btn-secondary" id="btn-cancel-cluster">Cancel</button>
+          </div>
         </div>
       </div>
     `;
     document.getElementById('drawer-close')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
+    document.getElementById('btn-cancel-cluster')?.addEventListener('click', () => { activeDrawer = 'none'; renderDrawer(); });
     document.getElementById('btn-create-cluster')?.addEventListener('click', () => {
       pushUndo();
-      const title = (document.getElementById('cl-title') as HTMLInputElement).value.trim() || 'Cluster';
+      const title = (document.getElementById('cl-title') as HTMLInputElement).value.trim() || defaultClusterTitle;
       const color = (document.getElementById('cl-color') as HTMLSelectElement).value;
       const timelineId = (document.getElementById('cl-timeline') as HTMLSelectElement).value;
       const cl: StoryCluster = { id: genId('cluster'), title, color, timelineId, timelineT: timelineId ? 50 : undefined };
@@ -2125,9 +2428,22 @@ function renderDrawer(): void {
       const node = story.nodes.find((n) => n.id === selectedNodeId);
       if (!node) { activeDrawer = 'none'; host.innerHTML = ''; return; }
       void loadPreviewForNode(node);
+      if (node.kind === 'voice') {
+        void ensureVoiceDevicesLoaded();
+      }
       const previewUri = node.assetRelPath ? getPreviewCache(`${story.folderPath}:${node.assetRelPath}`) : undefined;
       const isUnreviewed = Boolean(node.tags?.includes('unreviewed'));
       const isDraftNew = node.id === draftNewNodeId;
+      const origSnapshot = !isDraftNew ? JSON.stringify({
+        title: node.title,
+        body: node.body || '',
+        url: node.url || '',
+        timelineId: node.timelineId || '',
+        timelineT: Math.round(node.timelineT || 0),
+        clusterId: node.clusterId || '',
+        citation: Boolean(node.citation),
+        copyeditOnly: Boolean(node.copyeditOnly),
+      }) : '';
 
       host.innerHTML = `
         <div class="inline-drawer drawer-right">
@@ -2150,16 +2466,7 @@ function renderDrawer(): void {
             ${node.kind === 'voice' ? (() => {
               const isRecThis = recorder.recording && recordingNodeId === node.id;
               const isRecOther = recorder.recording && recordingNodeId !== node.id;
-              const devices = recorder.devices || [];
-              const defaultDev = devices.find((d) => d.isDefault);
-              const savedMicId = preferences.microphoneId || '';
-              const savedMissing = Boolean(savedMicId && !devices.some((d) => d.id === savedMicId));
-              const defaultLabel = defaultDev ? `System Default (${defaultDev.name})` : 'System Default';
-              const micOpts = [
-                `<option value="" ${savedMicId === '' ? 'selected' : ''}>${escapeHtml(defaultLabel)}</option>`,
-                ...devices.map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === savedMicId ? 'selected' : ''}>${escapeHtml(d.name + (d.isDefault ? ' (Default)' : ''))}</option>`),
-                ...(savedMissing ? [`<option value="${escapeHtml(savedMicId)}" selected>Saved microphone (disconnected)</option>`] : []),
-              ].join('');
+              const micOpts = buildMicOptionsHtml(preferences.microphoneId || '');
               return `
                 <div class="voice-recorder-box">
                   <div class="row" style="gap:6px">
@@ -2246,13 +2553,17 @@ function renderDrawer(): void {
                 ${story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}" ${node.clusterId === cl.id ? 'selected' : ''}>${escapeHtml(cl.title)}</option>`).join('')}
               </select>
             </div>
-            ${node.assetRelPath ? `<div style="font-size:11px;color:var(--ui-text-muted);word-break:break-all">Asset: ${escapeHtml(node.assetRelPath)}</div>` : ''}
+            ${node.assetRelPath ? `<div class="path-text">Asset: ${formatPathHtml(node.assetRelPath)}</div>` : ''}
             ${isDraftNew ? `
               <div class="row">
-                <button class="btn-primary" id="ins-save-draft" style="flex:1">${icons.check(14)}<span>Save Note</span></button>
+                <button class="btn-primary" id="ins-save-draft" style="flex:1">${icons.plus(14)}<span>Add</span></button>
                 <button class="btn-secondary" id="ins-cancel-draft">Cancel</button>
               </div>
             ` : `
+              <div class="row" style="margin-bottom:6px">
+                <button class="btn-primary" id="ins-save-existing" style="flex:1" disabled>${icons.check(14)}<span>Save</span></button>
+                <button class="btn-secondary" id="ins-cancel-existing">Cancel</button>
+              </div>
               <div class="row-between">
                 <button class="btn-secondary" id="ins-connect">${icons.connect(14)}<span>Connect From Here</span></button>
                 <button class="btn-danger" id="ins-delete">${icons.trash(14)}<span>Delete</span></button>
@@ -2279,6 +2590,39 @@ function renderDrawer(): void {
         activeDrawer = 'none';
         renderAll();
       });
+      if (!isDraftNew) {
+        const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
+        const syncDirty = () => {
+          if (!saveBtn) return;
+          const cur = JSON.stringify({
+            title: node.title,
+            body: node.body || '',
+            url: node.url || '',
+            timelineId: node.timelineId || '',
+            timelineT: Math.round(node.timelineT || 0),
+            clusterId: node.clusterId || '',
+            citation: Boolean(node.citation),
+            copyeditOnly: Boolean(node.copyeditOnly),
+          });
+          saveBtn.disabled = cur === origSnapshot;
+        };
+        ['ins-title', 'ins-body', 'ins-url', 'ins-timeline', 'ins-t', 'ins-cluster', 'ins-citation', 'ins-copyedit-only'].forEach((id) => {
+          const el = document.getElementById(id);
+          el?.addEventListener('input', syncDirty);
+          el?.addEventListener('change', syncDirty);
+        });
+        saveBtn?.addEventListener('click', () => {
+          if (node.url) node.url = normalizeUrl(node.url);
+          persistStory(true);
+          activeDrawer = 'none';
+          renderAll();
+          showStatus(`Saved "${node.title}".`, 1800);
+        });
+        document.getElementById('ins-cancel-existing')?.addEventListener('click', () => {
+          activeDrawer = 'none';
+          renderDrawer();
+        });
+      }
       document.getElementById('ins-approve')?.addEventListener('click', () => {
         pushUndo();
         node.tags = (node.tags || []).filter((t) => t !== 'unreviewed');
@@ -2762,100 +3106,231 @@ function renderDrawer(): void {
   }
 }
 
-async function openSettingsDialog(): Promise<void> {
+let settingsDialog: SettingsDialogHandle | null = null;
+
+function ensureSettingsDialog(): SettingsDialogHandle {
+  if (settingsDialog) return settingsDialog;
+  settingsDialog = createSettingsDialog({
+    title: 'Ghostwriter Settings',
+    bindShortcut: true,
+    scopes: {
+      workspaceBound,
+      workspaceLabel: workspaceInfo.label || workspaceDir || undefined,
+      initialScope: 'global',
+      onScopeChange: () => {
+        renderSettingsBody();
+      },
+    },
+    onOpen: () => {
+      void refreshSettingsAndRecorder();
+    },
+  });
+  return settingsDialog;
+}
+
+async function refreshSettingsAndRecorder(): Promise<void> {
   try {
-    const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
-    recorder = st.recorder;
-  } catch {
-    // Keep last known status
+    const [recRes, setRes] = await Promise.all([
+      callTool<{ recorder: RecorderStatus }>('app_record_status', {}).catch(() => null),
+      callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_get_settings', {
+        workspace: workspaceDir || '',
+      }).catch(() => null),
+    ]);
+    if (recRes?.recorder) recorder = recRes.recorder;
+    if (setRes?.settings) settingsSnapshot = setRes.settings;
+    if (setRes?.preferences) {
+      preferences = setRes.preferences;
+      if (preferences.defaultFormat) materialiseFormat = preferences.defaultFormat;
+    }
+  } finally {
+    renderSettingsBody();
   }
+}
 
-  let dlg = document.getElementById('settings-dialog') as HTMLDialogElement | null;
-  if (!dlg) {
-    dlg = document.createElement('dialog');
-    dlg.id = 'settings-dialog';
-    dlg.className = 'settings-dialog';
-    dlg.setAttribute('closedby', 'any');
-    dlg.setAttribute('aria-labelledby', 'settings-title');
-    document.body.appendChild(dlg);
-
-    attachDialogLightDismissFallback(dlg);
+function getScopedPref<T>(scope: SettingsScope, key: keyof Preferences, fallback: T): T {
+  const snap = settingsSnapshot;
+  if (!snap) {
+    const val = (preferences as any)[key];
+    return (val !== undefined ? val : fallback) as T;
   }
+  if (scope === 'workspace' && snap.workspace_bound) {
+    if (snap.workspace && key in snap.workspace && snap.workspace[key] !== undefined) {
+      return snap.workspace[key] as T;
+    }
+  }
+  if (snap.global && key in snap.global && snap.global[key] !== undefined) {
+    return snap.global[key] as T;
+  }
+  if (snap.defaults && key in snap.defaults && snap.defaults[key] !== undefined) {
+    return snap.defaults[key] as T;
+  }
+  return fallback;
+}
 
-  const renderSettingsContent = (): void => {
-    const devices = recorder.devices || [];
-    const defaultDev = devices.find((d) => d.isDefault);
-    const savedMicId = preferences.microphoneId || '';
-    const savedMissing = Boolean(savedMicId && !devices.some((d) => d.id === savedMicId));
-    const defaultLabel = defaultDev ? `System Default (${defaultDev.name})` : 'System Default';
-    const micOptions = [
-      `<option value="" ${savedMicId === '' ? 'selected' : ''}>${escapeHtml(defaultLabel)}</option>`,
-      ...devices.map((d) => {
-        const suffix = d.isDefault ? ' (Default)' : '';
-        return `<option value="${escapeHtml(d.id)}" ${d.id === savedMicId ? 'selected' : ''}>${escapeHtml(d.name + suffix)}</option>`;
-      }),
-      ...(savedMissing ? [`<option value="${escapeHtml(savedMicId)}" selected>Saved microphone (disconnected)</option>`] : []),
-    ].join('');
+function isKeyOverridden(key: string): boolean {
+  return Boolean(settingsSnapshot?.workspace_bound && settingsSnapshot.overrides?.includes(key));
+}
 
-    dlg!.innerHTML = `
-      <div class="drawer-header">
-        <span id="settings-title" class="row">${brandLogoSVG('gw-sticker-halo-settings', 20)}<span>Ghostwriter Settings</span></span>
-        <button class="icon-btn" id="settings-close">${icons.close(15)}</button>
-      </div>
-      <div class="settings-section">
-        <h3>Voice Recording</h3>
-        <div class="field-group">
+async function saveScopedSetting(scope: SettingsScope, patch: Record<string, any>): Promise<void> {
+  try {
+    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_save_settings', {
+      scope,
+      workspace: workspaceDir || '',
+      patch,
+    });
+    if (res?.settings) settingsSnapshot = res.settings;
+    if (res?.preferences) {
+      preferences = res.preferences;
+      if (preferences.defaultFormat) materialiseFormat = preferences.defaultFormat;
+    }
+    renderCanvasOnly();
+    renderSettingsBody();
+  } catch (err: any) {
+    showStatus(`Could not save setting: ${err?.message || String(err)}`, 4000);
+  }
+}
+
+async function resetWorkspaceSetting(key?: string): Promise<void> {
+  try {
+    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_reset_settings', {
+      workspace: workspaceDir || '',
+      key: key || '',
+    });
+    if (res?.settings) settingsSnapshot = res.settings;
+    if (res?.preferences) {
+      preferences = res.preferences;
+      if (preferences.defaultFormat) materialiseFormat = preferences.defaultFormat;
+    }
+    renderCanvasOnly();
+    renderSettingsBody();
+    showStatus(key ? `Reset "${key}" to General.` : 'Reset all workspace overrides to General.', 2200);
+  } catch (err: any) {
+    showStatus(`Could not reset setting: ${err?.message || String(err)}`, 4000);
+  }
+}
+
+function renderSettingsBody(): void {
+  const dlg = ensureSettingsDialog();
+  const scope: SettingsScope = dlg.getScope();
+  const body = dlg.body;
+  const savedMicId = getScopedPref<string>(scope, 'microphoneId', '');
+  const savedSnap = getScopedPref<boolean>(scope, 'snapToTimeline', true);
+  const savedGrid = getScopedPref<boolean>(scope, 'showGrid', true);
+  const savedFmt = getScopedPref<string>(scope, 'defaultFormat', 'short_story');
+  const savedLayout = getScopedPref<'scroll' | 'wrap'>(scope, 'toolbarLayout', 'scroll');
+  const micOptions = buildMicOptionsHtml(savedMicId);
+
+  body.innerHTML = `
+    <div class="settings-section">
+      <h3>Voice Recording</h3>
+      <div class="field-group">
+        <div class="row-between">
           <label for="pref-mic">Input Microphone</label>
-          <div class="row" style="gap:6px">
-            <select id="pref-mic" class="input" style="flex:1" ${!recorder.available || recorder.recording ? 'disabled' : ''}>
-              ${micOptions}
-            </select>
-            <button class="icon-btn" id="btn-refresh-mics" title="Refresh microphone list" ${recorder.recording ? 'disabled' : ''}>${icons.refresh(14)}</button>
-          </div>
-          <div style="font-size:11px;color:var(--ui-text-muted);margin-top:4px">${escapeHtml(recorder.detail)}</div>
+          <span id="ov-mic"></span>
         </div>
+        <div class="row" style="gap:6px">
+          <select id="pref-mic" class="input" style="flex:1" ${!recorder.available || recorder.recording ? 'disabled' : ''}>
+            ${micOptions}
+          </select>
+          <button class="icon-btn" id="btn-refresh-mics" title="Refresh microphone list" ${recorder.recording ? 'disabled' : ''}>${icons.refresh(14)}</button>
+        </div>
+        <div style="font-size:11px;color:var(--ui-text-muted);margin-top:4px">${escapeHtml(recorder.detail)}</div>
       </div>
-      <div class="settings-section">
-        <h3>Canvas Preferences</h3>
-        <label class="row"><input type="checkbox" id="pref-snap" ${preferences.snapToTimeline ? 'checked' : ''}/> Snap dragged nodes to nearby timeline</label>
-        <label class="row"><input type="checkbox" id="pref-grid" ${preferences.showGrid ? 'checked' : ''}/> Show canvas dot grid</label>
+    </div>
+    <div class="settings-section">
+      <h3>Canvas Preferences</h3>
+      <div class="row-between">
+        <label class="row"><input type="checkbox" id="pref-snap" ${savedSnap ? 'checked' : ''}/> Snap dragged nodes to nearby timeline</label>
+        <span id="ov-snap"></span>
       </div>
-      <div class="settings-section">
-        <h3>Workspace</h3>
-        <div class="readonly-pill"><strong>Active Workspace:</strong> ${escapeHtml(workspaceInfo.label)}${workspaceDir ? `<div style="font-size:10.5px;margin-top:2px">${escapeHtml(workspaceDir)}</div>` : ''}</div>
+      <div class="row-between">
+        <label class="row"><input type="checkbox" id="pref-grid" ${savedGrid ? 'checked' : ''}/> Show canvas dot grid</label>
+        <span id="ov-grid"></span>
       </div>
-    `;
+      <div class="field-group" style="margin-top:6px">
+        <div class="row-between">
+          <label for="pref-toolbar-layout">Tool bar layout</label>
+          <span id="ov-toolbar-layout"></span>
+        </div>
+        <select id="pref-toolbar-layout" class="input">
+          <option value="scroll" ${savedLayout === 'scroll' ? 'selected' : ''}>Scroll</option>
+          <option value="wrap" ${savedLayout === 'wrap' ? 'selected' : ''}>Wrap</option>
+        </select>
+      </div>
+      <div class="field-group" style="margin-top:6px">
+        <div class="row-between">
+          <label for="pref-format">Default Materialise Format</label>
+          <span id="ov-format"></span>
+        </div>
+        <select id="pref-format" class="input">
+          <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
+          <option value="blog_post" ${savedFmt === 'blog_post' ? 'selected' : ''}>Blog Post</option>
+          <option value="novel_chapter" ${savedFmt === 'novel_chapter' ? 'selected' : ''}>Novel Chapter</option>
+          <option value="screenplay" ${savedFmt === 'screenplay' ? 'selected' : ''}>Screenplay</option>
+          <option value="essay" ${savedFmt === 'essay' ? 'selected' : ''}>Essay</option>
+        </select>
+      </div>
+      ${workspaceBound && (settingsSnapshot?.overrides?.length || 0) > 0 ? `
+        <div style="margin-top:8px">
+          <button class="btn-secondary" id="btn-reset-all-ws" style="font-size:11.5px">Reset all workspace overrides</button>
+        </div>
+      ` : ''}
+    </div>
+    <div class="settings-section">
+      <h3>Workspace</h3>
+      <div class="readonly-pill"><strong>${workspaceBound ? 'Bound Workspace' : 'Mode'}:</strong> ${escapeHtml(workspaceInfo.label)}${workspaceDir ? `<div class="path-text">${formatPathHtml(workspaceDir)}</div>` : ''}</div>
+    </div>
+  `;
 
-    dlg!.querySelector('#settings-close')?.addEventListener('click', () => dlg!.close());
-    dlg!.querySelector('#pref-mic')?.addEventListener('change', (e) => {
-      preferences.microphoneId = (e.target as HTMLSelectElement).value;
-      void callTool('app_save_preferences', { preferences });
-      const chosen = (recorder.devices || []).find((d) => d.id === preferences.microphoneId);
-      showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
-    });
-    dlg!.querySelector('#btn-refresh-mics')?.addEventListener('click', async () => {
-      try {
-        const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
-        recorder = st.recorder;
-        renderSettingsContent();
-        showStatus(`Found ${(recorder.devices || []).length} microphone(s).`, 1800);
-      } catch (err: any) {
-        showStatus(`Could not refresh microphones: ${err.message}`, 3000);
-      }
-    });
-    dlg!.querySelector('#pref-snap')?.addEventListener('change', (e) => {
-      preferences.snapToTimeline = (e.target as HTMLInputElement).checked;
-      void callTool('app_save_preferences', { preferences });
-    });
-    dlg!.querySelector('#pref-grid')?.addEventListener('change', (e) => {
-      preferences.showGrid = (e.target as HTMLInputElement).checked;
-      renderCanvasOnly();
-      void callTool('app_save_preferences', { preferences });
-    });
-  };
+  if (scope === 'workspace' && workspaceBound) {
+    body.querySelector('#ov-mic')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('microphoneId'), () => void resetWorkspaceSetting('microphoneId')));
+    body.querySelector('#ov-snap')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('snapToTimeline'), () => void resetWorkspaceSetting('snapToTimeline')));
+    body.querySelector('#ov-grid')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('showGrid'), () => void resetWorkspaceSetting('showGrid')));
+    body.querySelector('#ov-toolbar-layout')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('toolbarLayout'), () => void resetWorkspaceSetting('toolbarLayout')));
+    body.querySelector('#ov-format')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('defaultFormat'), () => void resetWorkspaceSetting('defaultFormat')));
+  }
 
-  renderSettingsContent();
-  dlg.showModal();
+  body.querySelector('#pref-mic')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    void saveScopedSetting(scope, { microphoneId: val });
+    const chosen = (recorder.devices || []).find((d) => d.id === val);
+    showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
+  });
+  body.querySelector('#btn-refresh-mics')?.addEventListener('click', async () => {
+    try {
+      const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
+      recorder = st.recorder;
+      renderSettingsBody();
+      showStatus(`Found ${(recorder.devices || []).length} microphone(s).`, 1800);
+    } catch (err: any) {
+      showStatus(`Could not refresh microphones: ${err.message}`, 3000);
+    }
+  });
+  body.querySelector('#pref-snap')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { snapToTimeline: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector('#pref-grid')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { showGrid: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector('#pref-toolbar-layout')?.addEventListener('change', async (e) => {
+    const layout = (e.target as HTMLSelectElement).value === 'wrap' ? 'wrap' : 'scroll';
+    await saveScopedSetting(scope, { toolbarLayout: layout });
+    renderAll();
+  });
+  body.querySelector('#pref-format')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { defaultFormat: (e.target as HTMLSelectElement).value });
+  });
+  body.querySelector('#btn-reset-all-ws')?.addEventListener('click', () => {
+    void resetWorkspaceSetting();
+  });
+}
+
+async function openSettingsDialog(): Promise<void> {
+  const dlg = ensureSettingsDialog();
+  dlg.setWorkspaceBound(workspaceBound, workspaceInfo.label || workspaceDir || undefined);
+  renderSettingsBody();
+  dlg.open();
+  await refreshSettingsAndRecorder();
 }
 
 function wireTooltips(): void {
@@ -2877,9 +3352,9 @@ function wireTooltips(): void {
       tipEl!.style.left = `${Math.max(6, Math.min(window.innerWidth - 220, rect.left))}px`;
       tipEl!.style.top = `${rect.bottom + 6}px`;
     });
-    el.addEventListener('mouseleave', () => {
-      tipEl!.style.display = 'none';
-    });
+    el.addEventListener('mouseleave', hideTooltip);
+    el.addEventListener('click', hideTooltip);
+    el.addEventListener('blur', hideTooltip);
   });
 }
 
@@ -2929,19 +3404,22 @@ function renderAll(): void {
     <header class="zone1">
       <div class="zone1-left">
         ${brandLogoSVG('gw-sticker-halo-top', 22)}
-        <button class="story-pill" id="btn-story-pill" data-tip="Rename, switch, or create story in this workspace">${escapeHtml(story.title)}</button>
-        ${workspaceInfo.isWorktree ? `<button class="icon-btn" id="btn-worktree-cue" data-tip="${escapeHtml(`${workspaceInfo.mainRepo ? workspaceInfo.mainRepo.split('/').pop() : workspaceInfo.label} · ${workspaceInfo.branch || 'linked'}`)}">${icons.branch(13)}</button>` : ''}
+        <button class="story-pill" id="btn-story-pill" data-tip="Rename or switch story">${escapeHtml(story.title)}</button>
+        <span id="zone1-bind-slot"></span>
       </div>
       <div class="zone1-right">
+        <button class="icon-btn" id="btn-header-open" data-tip="Open story bundle">${icons.folder(15)}</button>
+        <button class="icon-btn" id="btn-header-save" data-tip="Save story copy as…">${icons.file(15)}</button>
         <button class="icon-btn" id="btn-export-png" data-tip="Export timeline as PNG">${icons.exportImage(15)}</button>
         <button class="icon-btn" id="btn-refresh" data-tip="Sync canvas from disk">${icons.refresh(15)}</button>
         <button class="icon-btn" id="btn-fit" data-tip="Fit canvas" data-kbd="0">${icons.fit(15)}</button>
         <button class="icon-btn" id="btn-settings" data-tip="Settings" data-kbd="⌘,">${icons.settings(15)}</button>
       </div>
     </header>
+    <div id="bind-error-slot"></div>
 
     <!-- Zone 2: Contextual Strip -->
-    <nav class="zone2" aria-label="Canvas tools">
+    <nav class="zone2 ${preferences.toolbarLayout === 'wrap' ? 'toolbar-wrap' : ''}" aria-label="Canvas tools">
       <div class="tool-group">
         <button class="icon-btn" id="btn-undo" data-tip="Undo" data-kbd="⌘Z" ${undoStack.length === 0 ? 'disabled' : ''}>${icons.undo(15)}</button>
         <button class="icon-btn" id="btn-redo" data-tip="Redo" data-kbd="⇧⌘Z" ${redoStack.length === 0 ? 'disabled' : ''}>${icons.redo(15)}</button>
@@ -2978,19 +3456,7 @@ function renderAll(): void {
       <div class="canvas-viewport ${preferences.showGrid ? 'show-grid' : ''}" id="canvas-viewport">
         <svg class="canvas-svg" id="canvas-svg"></svg>
       </div>
-      ${story.nodes.length === 0 && !needsWorkspace ? `<div class="canvas-hint">Drop images, audio, videos, or files anywhere · Drag cluster titles to move groups</div>` : ''}
-      ${needsWorkspace ? `
-        <div class="workspace-prompt-overlay" id="workspace-prompt">
-          <div class="workspace-prompt-card">
-            <div class="row">${brandLogoSVG('gw-sticker-halo-ws', 24)}<h2>Connect Workspace</h2></div>
-            <p>Ghostwriter binds to this conversation's active workspace (or linked Git worktree) and stores each <code>*.ghostwriter</code> bundle inside it so you can version stories in Git.</p>
-            ${hostCanMessage
-              ? `<button class="btn-primary" id="btn-connect-workspace" ${connectInFlight ? 'disabled' : ''}>${icons.folder(14)}<span>${connectInFlight ? 'Connecting…' : 'Connect Workspace'}</span></button>`
-              : `<div class="readonly-pill">Ask Antigravity in chat to open Ghostwriter for this workspace.</div>`
-            }
-          </div>
-        </div>
-      ` : ''}
+      ${story.nodes.length === 0 ? `<div class="canvas-hint">Drop images, audio, videos, or files anywhere · Drag cluster titles to move groups</div>` : ''}
       <div id="drawer-host"></div>
       <button class="materialise-fab" id="btn-materialise" title="Hand off the timeline, skills, and all assets to Gemini">
         ${icons.materialise(16)}
@@ -3182,19 +3648,37 @@ function renderAll(): void {
     renderAll();
   });
 
+  // Mount persistent Zone 1 workspace bind control & inline rejection banner host
+  const bindCtrl = ensureWorkspaceBindControl();
+  const bindSlot = document.getElementById('zone1-bind-slot');
+  if (bindSlot) bindSlot.appendChild(bindCtrl.element);
+  const errSlot = document.getElementById('bind-error-slot');
+  if (errSlot) {
+    errSlot.appendChild(bindNoticeBanner.element);
+    errSlot.appendChild(bindErrorHost);
+  }
+
   // Header & Toolbar bindings
-  document.getElementById('btn-connect-workspace')?.addEventListener('click', () => void triggerConnectWorkspace());
   document.getElementById('btn-story-pill')?.addEventListener('click', () => {
-    if (needsWorkspace) {
-      void triggerConnectWorkspace();
-      return;
+    hideTooltip();
+    activeDrawer = activeDrawer === 'stories' ? 'none' : 'stories';
+    renderDrawer();
+    if (activeDrawer === 'stories') {
+      void callTool<{ stories?: StorySummary[] }>('app_list_stories', { workspace: workspaceDir || '' })
+        .then((listed) => {
+          if (listed?.stories) {
+            stories = listed.stories;
+            if (activeDrawer === 'stories') renderDrawer();
+          }
+        })
+        .catch(() => {});
     }
-    activeDrawer = activeDrawer === 'stories' ? 'none' : 'stories';
-    renderDrawer();
   });
-  document.getElementById('btn-worktree-cue')?.addEventListener('click', () => {
-    activeDrawer = activeDrawer === 'stories' ? 'none' : 'stories';
-    renderDrawer();
+  document.getElementById('btn-header-open')?.addEventListener('click', () => {
+    void openDirectoryPicker('open-story', workspaceDir || '', 'all', '', 'none');
+  });
+  document.getElementById('btn-header-save')?.addEventListener('click', () => {
+    void openDirectoryPicker('save-story', workspaceDir || '', 'all', '', 'none');
   });
   document.getElementById('btn-export-png')?.addEventListener('click', () => void exportTimelineAsPNG());
   document.getElementById('btn-refresh')?.addEventListener('click', () => void syncFromDisk(true));
@@ -3226,10 +3710,9 @@ function renderAll(): void {
     renderAll();
   });
   document.getElementById('btn-branch')?.addEventListener('click', () => {
-    const next = !branchMode;
+    hideTooltip();
     exitInteractiveModes();
-    branchMode = next;
-    activeDrawer = 'none';
+    activeDrawer = activeDrawer === 'branch' ? 'none' : 'branch';
     renderAll();
   });
   document.getElementById('btn-connect')?.addEventListener('click', () => {
@@ -3276,11 +3759,6 @@ function renderAll(): void {
 }
 
 window.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === ',') {
-    e.preventDefault();
-    void openSettingsDialog();
-    return;
-  }
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (e.key === 'Escape' && draftNewNodeId) {
     e.preventDefault();
@@ -3386,16 +3864,19 @@ app.ontoolresult = (result) => {
 
 app.onhostcontextchanged = (ctx) => {
   refreshHostCapabilities();
+  syncWorkspaceBindControlState();
   applyHostContext(ctx);
   renderZone4();
 };
 
 async function init(): Promise<void> {
+  ensureSettingsDialog();
   renderAll();
   try {
     await app.connect();
     connected = true;
     refreshHostCapabilities();
+    syncWorkspaceBindControlState();
 
     const ctx = app.getHostContext();
     if (ctx) {
@@ -3405,13 +3886,31 @@ async function init(): Promise<void> {
     }
     renderZone4();
 
+    // Restore bound workspace/story on side-pane close/reopen, or initialize blank
+    // unbound scratch canvas if no native tool-result arrived immediately.
+    window.setTimeout(() => {
+      if (!hasLoadedStory) {
+        void callTool<BootstrapPayload>('app_bootstrap', {})
+          .then((payload) => {
+            if (!hasLoadedStory && payload) {
+              applyBootstrap(payload);
+            }
+          })
+          .catch(() => {
+            // Standalone preview without MCP backend keeps blank interactive canvas.
+          });
+      }
+    }, 60);
+
     window.setInterval(() => {
       if (document.visibilityState !== 'hidden') {
         void syncFromDisk(false);
       }
     }, 2000);
-  } catch (err) {
-    console.error('Ghostwriter MCP connect failed:', err);
+  } catch {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    }
   }
 }
 
