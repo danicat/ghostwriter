@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
-export type NodeKind = 'note' | 'voice' | 'image' | 'video' | 'file' | 'url' | 'research' | 'illustration' | 'task';
+export type NodeKind = 'note' | 'voice' | 'image' | 'video' | 'file' | 'url' | 'research' | 'task';
+
+export interface SkillBindings {
+  preActivate?: string[];
+  byCardType?: Partial<Record<NodeKind, string[]>>;
+  review?: string[];
+}
 export type EdgeDirection = 'directed' | 'bidirectional';
 export type EdgeStyle = 'solid' | 'arc';
 
@@ -89,7 +95,7 @@ export interface Story {
   title: string;
   slug: string;
   description?: string;
-  skills?: string[];
+  skillBindings?: SkillBindings;
   folderPath: string;
   updatedAt: string;
   timelines: Timeline[];

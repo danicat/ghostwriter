@@ -37,9 +37,9 @@ Every write increments `story.revision` so the open canvas refreshes live automa
 4. Link each finding to the topic node with `connect_story_nodes` (`direction: "directed"`, `label: "finding"`), then call `open_ghostwriter(story_dir=...)`.
 
 ### 2. Illustrate (`[Ghostwriter · Illustrate]`)
-1. Read `story.json` (including connected nodes, cluster context, and timeline `narrative`) for the target `illustration` card or timeline cover/key visual (blog hero, book cover, poster, title illustration).
+1. Read `story.json` (including connected nodes, cluster context, and timeline `narrative`) for the target `image` card or timeline cover/key visual (blog hero, book cover, poster, title illustration).
 2. Generate the artwork with **Nano Banana 3** matching the requested role and aspect ratio (one clear concept, legible text labels for diagrams, strong contrast on light and dark backgrounds).
-3. Attach the PNG via `update_story_node(story_dir=..., node_id=..., file_path=..., tags=["illustration", "unreviewed"])` for cards, or `update_story_timeline(story_dir=..., timeline_id=..., hero_file_path=..., hero_role=..., hero_aspect=...)` for timeline covers. Call `open_ghostwriter(story_dir=...)`.
+3. Attach the PNG via `update_story_node(story_dir=..., node_id=..., file_path=..., tags=["nano-banana-3", "unreviewed"])` for `image` cards, or `update_story_timeline(story_dir=..., timeline_id=..., hero_file_path=..., hero_role=..., hero_aspect=...)` for timeline covers. Call `open_ghostwriter(story_dir=...)`.
 
 ### 3. Canvas Task (`[Ghostwriter · Task]`)
 1. Read `story.json` for the target `task` node, its instructions (`body`), its `clusterId` peers, and connected edges.
@@ -60,7 +60,8 @@ Never run Materialise as one flat pass that loads raw canvas dumps, assets, and 
     - `citation: true`: verbatim lock (exact full quote, zero paraphrasing or trimming).
     - `copyeditOnly: true`: face-value lock (grammar/typo fixes only; keep tone and phrasing intact).
 - **Output**:
-  1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `illustration` cards, plus explicit verbatim/copyedit locks).
+  1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `image` cards, plus explicit verbatim/copyedit locks).
+  2. Respect `skillBindings` (`preActivate` loaded once before reading cards, `byCardType` activated per card kind, and `review` run in Phase 3 after drafting).
   2. A **quarantined evidence/B-roll ledger** (raw citations, URLs, spec details, and background facts kept separate from the narrative beats).
 
 #### Phase 2: Blind Voice Draft (Fresh Isolated Context)

@@ -101,20 +101,24 @@ func TestStoreLifecycleAndMaterialise(t *testing.T) {
 	st.Timelines[0].Narrative = "A cohesive narrative arc tying all beats together."
 	st.Timelines[0].HeroRelPath = rel
 	st.Timelines[0].HeroMimeType = mimeType
-	st.Skills = []string{"plain-english", "my-voice"}
+	st.SkillBindings = SkillBindings{
+		PreActivate: []string{"plain-english"},
+		ByCardType:  map[NodeKind][]string{KindNote: {"my-voice"}},
+		Review:      []string{"readability"},
+	}
 	manifest, manifestPath, err := stStore.WriteMaterialiseManifest(reloaded, MaterialiseRequest{
-		TargetFormat: "blog_post",
-		Instructions: "Keep it witty.",
-		Skills:       st.Skills,
-		WorkspaceDir: wsDir,
+		TargetFormat:  "blog_post",
+		Instructions:  "Keep it witty.",
+		SkillBindings: st.SkillBindings,
+		WorkspaceDir:  wsDir,
 	})
 	if err != nil {
 		t.Fatalf("WriteMaterialiseManifest: %v", err)
 	}
-	if len(manifest.Skills) != 2 || manifest.Skills[0] != "plain-english" {
-		t.Fatalf("expected skills in manifest, got %+v", manifest.Skills)
+	if len(manifest.SkillBindings.PreActivate) != 1 || manifest.SkillBindings.PreActivate[0] != "plain-english" || len(manifest.SkillBindings.Review) != 1 {
+		t.Fatalf("expected skillBindings in manifest, got %+v", manifest.SkillBindings)
 	}
-	if len(manifest.ResolvedSkills) != 2 || CanonicalPath(manifest.ResolvedSkills[0].Path) != CanonicalPath(wsSkillFile) {
+	if len(manifest.ResolvedSkills) != 3 || CanonicalPath(manifest.ResolvedSkills[0].Path) != CanonicalPath(wsSkillFile) {
 		t.Fatalf("expected resolved skill path %q, got %+v", wsSkillFile, manifest.ResolvedSkills)
 	}
 	// Verify hero image is included in manifest assets when saved on main timeline.

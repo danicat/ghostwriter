@@ -1,0 +1,821 @@
+/**
+ * Copyright 2026 Daniela Petruzalek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import {
+  createFilePickerDialog,
+  createFormModal,
+  createSettingsDialog,
+  createToolbarLayoutSetting,
+  createWorkspaceBindControl,
+  createZone1FileActions,
+  dismissKitTooltips,
+  getDefaultModalStack,
+  isScratchWorkspacePath,
+  renderWorkspaceOverrideIndicator,
+  type FilePickerDialogHandle,
+  type FilePickerEntry,
+  type FilePickerMode,
+  type FormModalHandle,
+  type SettingsDialogHandle,
+  type SettingsScope,
+  type ToolbarLayout,
+  type WorkspaceBindControlHandle,
+  type Zone1FileActionsHandle,
+} from '@danicat/mcp-app-kit-ui';
+import {
+  BootstrapPayload,
+  DirEntry,
+  NodeKind,
+  Preferences,
+  RecorderStatus,
+  SettingsSnapshot,
+  SkillBindings,
+  SkillInfo,
+  StoryCluster,
+  Timeline,
+} from './types';
+import { icons } from './icons';
+import {
+  app,
+  buildMicOptionsHtml,
+  callTool,
+  ensureSkillBindings,
+  escapeHtml,
+  formatPathHtml,
+  genId,
+  nextBranchName,
+  nextClusterName,
+  normalizeUrl,
+  pushUndo,
+  root,
+  showStatus,
+  state,
+  storySkills,
+  uiHooks,
+} from './state';
+import {
+  refreshHostCapabilities,
+  triggerIllustrateForNode,
+  triggerResearchForNode,
+  triggerTaskForNode,
+} from './handoff';
+
+export function ensureWorkspaceBindControl(): WorkspaceBindControlHandle<BootstrapPayload & { workspace: string }> {
+  if (state.workspaceBindControl) return state.workspaceBindControl;
+  state.workspaceBindControl = createWorkspaceBindControl<BootstrapPayload & { workspace: string }>({
+    appName: 'Ghostwriter',
+    entrypointTool: 'open_ghostwriter',
+    canSendMessage: state.hostCanMessage,
+    unboundMode: 'scratch-resource',
+    lockTarget: root,
+    autoMountNoticeSlot: true,
+    allowRebind: false,
+    initialState: {
+      bound: state.workspaceBound && !isScratchWorkspacePath(state.workspaceDir),
+      workspace: state.workspaceDir || undefined,
+      repoName: state.workspaceInfo.label || undefined,
+      branch: state.workspaceInfo.branch || undefined,
+      isLinkedWorktree: Boolean(state.workspaceInfo.isWorktree),
+    },
+    sendMessage: async (text) => {
+      state.workspaceBindControl?.hideNotice();
+      refreshHostCapabilities();
+      if (!state.hostCanMessage) {
+        return { isError: true };
+      }
+      return await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] });
+    },
+    callWaitTool: async ({ bind_token, timeout_ms }) => {
+      const res = await callTool<BootstrapPayload & { status?: string; bound?: boolean; reason?: string; workspace?: string }>(
+        'app_claim_workspace_bind',
+        { bind_token, timeout_ms },
+      );
+      if (res?.status === 'rejected') {
+        return {
+          status: 'rejected',
+          reason: res.reason || 'No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.',
+        };
+      }
+      if (res?.bound && res.story) {
+        return {
+          status: 'bound',
+          payload: { ...res, workspace: res.workspace || res.workspaceDir || '' },
+        };
+      }
+      return { status: 'pending' };
+    },
+    onBound: (payload) => {
+      state.workspaceBindControl?.hideNotice();
+      uiHooks.applyBootstrap(payload);
+      showStatus(`Connected to ${state.workspaceInfo.label}.`);
+    },
+  });
+  return state.workspaceBindControl;
+}
+
+export function syncWorkspaceBindControlState(): void {
+  const ctrl = ensureWorkspaceBindControl();
+  ctrl.setCanSendMessage(state.hostCanMessage);
+  const repoName = state.workspaceDir
+    ? (state.workspaceDir.split(/[\\/]/).filter(Boolean).pop() || state.workspaceInfo.label)
+    : undefined;
+  if (state.workspaceBound && ctrl.isBinding()) {
+    ctrl.notifyExternalBound({
+      story: state.story,
+      stories: state.stories,
+      availableSkills: state.availableSkills,
+      workspaceDir: state.workspaceDir,
+      workspaceInfo: state.workspaceInfo,
+      workspaceBound: true,
+      preferences: state.preferences,
+      settings: state.settingsSnapshot,
+      recorder: state.recorder,
+      workspace: state.workspaceDir,
+    });
+    return;
+  }
+  ctrl.setState({
+    bound: state.workspaceBound,
+    workspace: state.workspaceDir || undefined,
+    repoName,
+    branch: state.workspaceInfo.branch || undefined,
+    isLinkedWorktree: Boolean(state.workspaceInfo.isWorktree),
+  });
+}
+
+export function ensureZone1FileActions(): Zone1FileActionsHandle {
+  if (state.zone1FileActions) return state.zone1FileActions;
+  state.zone1FileActions = createZone1FileActions({
+    onOpen: () => void openKitFilePicker('open'),
+    onSave: () => void openKitFilePicker('save'),
+    shortcuts: { open: '⌘O', save: '⌘S' },
+  });
+  return state.zone1FileActions;
+}
+
+export function ensureFilePickerDialog(): FilePickerDialogHandle {
+  if (state.filePickerDialog) return state.filePickerDialog;
+  state.filePickerDialog = createFilePickerDialog({
+    workspaceBound: state.workspaceBound,
+    workspaceLabel: state.workspaceInfo.label || state.workspaceDir || undefined,
+    modalStack: getDefaultModalStack(),
+    autoCloseOnConfirm: true,
+    listDirectory: async (dirPath) => {
+      const res = await callTool<{ dir: string; parent: string; entries: DirEntry[] }>('app_browse_dir', {
+        dir: dirPath || state.workspaceDir || '',
+      });
+      const entries: FilePickerEntry[] = (res.entries || [])
+        .filter((e) => e.isDir)
+        .map((e) => ({
+          name: e.name,
+          path: e.path,
+          kind: e.isStory ? 'file' : 'directory',
+          size: e.size,
+        }));
+      return {
+        currentDir: res.dir,
+        parentDir: res.parent || null,
+        rootLabel: state.workspaceBound ? (state.workspaceInfo.label || 'Workspace') : 'Home ($HOME)',
+        entries,
+      };
+    },
+    onConfirm: async (targetPath, meta) => {
+      if (meta.mode === 'open') {
+        const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: targetPath });
+        state.activeDrawer = 'none';
+        uiHooks.applyBootstrap(res);
+        showStatus(`Opened "${res.story?.title || targetPath}".`, 3500);
+        return { savedPath: res.story?.folderPath || targetPath };
+      }
+      if (meta.mode === 'save') {
+        const res = await callTool<BootstrapPayload & { savedPath?: string }>('app_save_story_as', {
+          story: state.story,
+          targetDir: meta.dir,
+        });
+        state.activeDrawer = 'none';
+        uiHooks.applyBootstrap(res);
+        const saved = res.savedPath || state.story.folderPath;
+        showStatus(`Saved story to ${saved}`, 5500);
+        return { savedPath: saved };
+      }
+      await uiHooks.exportTimelineAsPNG(meta.dir);
+      return { savedPath: meta.dir };
+    },
+  });
+  return state.filePickerDialog;
+}
+
+export async function openKitFilePicker(mode: FilePickerMode): Promise<void> {
+  dismissKitTooltips();
+  const dlg = ensureFilePickerDialog();
+  dlg.setWorkspaceBound(state.workspaceBound, state.workspaceInfo.label || state.workspaceDir || undefined);
+  const slug = (state.story.slug || 'story').replace(/[^a-z0-9-_]+/gi, '-');
+  await dlg.open({
+    mode,
+    initialDir: state.workspaceDir || null,
+    defaultFileName: mode === 'export' ? `${slug}-timeline.png` : `${slug}.ghostwriter`,
+    title: mode === 'open'
+      ? 'Open Story Bundle (*.ghostwriter)'
+      : mode === 'save'
+        ? 'Save Story Copy As…'
+        : 'Export Timeline PNG To…',
+  });
+}
+
+export function openFormModalHelper(opts: Parameters<typeof createFormModal>[0]): FormModalHandle {
+  dismissKitTooltips();
+  state.activeFormModal?.destroy();
+  const modal = createFormModal({
+    ...opts,
+    stack: getDefaultModalStack(),
+    onClose: () => {
+      opts.onClose?.();
+    },
+  });
+  state.activeFormModal = modal;
+  return modal;
+}
+
+export function openResearchModal(): void {
+  const modal = openFormModalHelper({
+    title: 'Add Research Topic',
+    mode: 'add',
+    runImmediately: {
+      label: 'Run immediately',
+      hint: 'Dispatch research to Host AI right away instead of queuing on canvas.',
+      defaultChecked: false,
+    },
+    onSubmit: ({ runImmediately }) => {
+      const title = (modal.body.querySelector('#res-topic') as HTMLInputElement | null)?.value.trim() || '';
+      if (!title) throw new Error('Enter a research topic first.');
+      const body = (modal.body.querySelector('#res-notes') as HTMLTextAreaElement | null)?.value.trim() || '';
+      const timelineId = (modal.body.querySelector('#res-timeline') as HTMLSelectElement | null)?.value ?? 'main';
+      const clusterId = (modal.body.querySelector('#res-cluster') as HTMLSelectElement | null)?.value || '';
+      const node = uiHooks.addNodeToCanvas({ kind: 'research', title, body, timelineId, clusterId });
+      if (runImmediately && node) void triggerResearchForNode(node);
+    },
+  });
+  modal.body.innerHTML = `
+    <div class="field"><label>Topic or Question</label><input id="res-topic" type="text" placeholder="e.g. MCP Apps CSP sandbox limitations"/></div>
+    <div class="field"><label>Focus / Sources to Look For (optional)</label><textarea id="res-notes" placeholder="Official specs, benchmarks, examples, or opposing views…"></textarea></div>
+    <div class="field"><label>Attach to Timeline</label><select id="res-timeline">
+      <option value="main">Sacred Timeline</option>
+      ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
+      <option value="">Floating (unattached)</option>
+    </select></div>
+    ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><select id="res-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+  `;
+  modal.open();
+}
+
+export function openImageModal(): void {
+  let imageTab: 'import' | 'generate' = 'import';
+  const styles = [['diagram', 'Diagram'], ['architecture', 'Architecture'], ['illustration', 'Illustration'], ['infographic', 'Infographic'], ['sketch', 'Sketch']];
+  const aspects = ['16:9', '4:3', '1:1', '3:2', '9:16'];
+  const modal = openFormModalHelper({
+    title: 'Add Image',
+    mode: 'add',
+    runImmediately: {
+      label: 'Run immediately (Generate tab only)',
+      hint: 'Generate image with Host AI right away instead of queuing on canvas.',
+      defaultChecked: false,
+    },
+    onSubmit: ({ runImmediately }) => {
+      if (imageTab === 'import') {
+        const rawUrl = (modal.body.querySelector('#img-import-url') as HTMLInputElement | null)?.value.trim() || '';
+        if (!rawUrl) throw new Error('Choose a local image file or paste an image URL.');
+        const url = normalizeUrl(rawUrl);
+        const title = (modal.body.querySelector('#img-import-title') as HTMLInputElement | null)?.value.trim() || 'Image';
+        uiHooks.addNodeToCanvas({ kind: 'image', title, url });
+        return;
+      }
+      const title = (modal.body.querySelector('#ill-title') as HTMLInputElement | null)?.value.trim() || '';
+      if (!title) throw new Error('Enter an image or diagram title first.');
+      const body = (modal.body.querySelector('#ill-brief') as HTMLTextAreaElement | null)?.value.trim() || '';
+      const timelineId = (modal.body.querySelector('#ill-timeline') as HTMLSelectElement | null)?.value ?? 'main';
+      const clusterId = (modal.body.querySelector('#ill-cluster') as HTMLSelectElement | null)?.value || '';
+      const node = uiHooks.addNodeToCanvas({
+        kind: 'image',
+        title,
+        body,
+        timelineId,
+        clusterId,
+        tags: ['nano-banana-3', state.illustrateStyle, `aspect:${state.illustrateAspect}`],
+      });
+      if (runImmediately && node) void triggerIllustrateForNode(node);
+    },
+  });
+
+  const renderImageTabs = () => {
+    modal.body.innerHTML = `
+      <div class="row" style="gap:6px;margin-bottom:8px">
+        <button type="button" class="skill-chip ${imageTab === 'import' ? 'active' : ''}" id="img-tab-import" style="flex:1">Import File / URL</button>
+        <button type="button" class="skill-chip ${imageTab === 'generate' ? 'active' : ''}" id="img-tab-generate" style="flex:1">Generate with Host AI</button>
+      </div>
+      ${imageTab === 'import' ? `
+        <div class="field">
+          <button type="button" class="btn-secondary" id="img-browse-local" style="width:100%">${icons.folder(14)}<span>Browse Local Image File…</span></button>
+        </div>
+        <div class="field"><label>Or Paste Image URL</label><input id="img-import-url" type="url" placeholder="https://…"/></div>
+        <div class="field"><label>Title (optional)</label><input id="img-import-title" type="text" placeholder="e.g. Architecture Diagram"/></div>
+      ` : `
+        <div class="field"><label>Title</label><input id="ill-title" type="text" placeholder="e.g. MCP Apps Security Layers Diagram"/></div>
+        <div class="field"><label>Visual Type</label><select id="ill-style-sel">${styles.map(([id, label]) => `<option value="${id}" ${state.illustrateStyle === id ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
+        <div class="field"><label>Aspect Ratio</label><select id="ill-aspect-sel">${aspects.map((ar) => `<option value="${ar}" ${state.illustrateAspect === ar ? 'selected' : ''}>${ar}</option>`).join('')}</select></div>
+        <div class="field"><label>Visual Brief / Prompt</label><textarea id="ill-brief" placeholder="Describe the boxes, flow, metaphor, palette, or mood…"></textarea></div>
+        <div class="field"><label>Attach to Timeline</label><select id="ill-timeline">
+          <option value="main">Sacred Timeline</option>
+          ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
+          <option value="">Floating (unattached)</option>
+        </select></div>
+        ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><select id="ill-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+      `}
+    `;
+    modal.body.querySelector('#img-tab-import')?.addEventListener('click', () => { imageTab = 'import'; renderImageTabs(); });
+    modal.body.querySelector('#img-tab-generate')?.addEventListener('click', () => { imageTab = 'generate'; renderImageTabs(); });
+    modal.body.querySelector('#img-browse-local')?.addEventListener('click', () => {
+      modal.close();
+      void uiHooks.openDirectoryPicker('file', state.workspaceDir, 'image');
+    });
+    modal.body.querySelector('#ill-style-sel')?.addEventListener('change', (e) => { state.illustrateStyle = (e.target as HTMLSelectElement).value || 'diagram'; });
+    modal.body.querySelector('#ill-aspect-sel')?.addEventListener('change', (e) => { state.illustrateAspect = (e.target as HTMLSelectElement).value || '16:9'; });
+  };
+
+  renderImageTabs();
+  modal.open();
+}
+
+export function openSkillsModal(): void {
+  if (state.availableSkills.length === 0) {
+    void callTool<{ skills: SkillInfo[] }>('app_list_skills', { workspace: state.workspaceDir || '' })
+      .then((res) => {
+        if (res?.skills) state.availableSkills = res.skills;
+        renderSkillsBody();
+      })
+      .catch(() => {});
+  }
+  const b = ensureSkillBindings();
+  const draft: SkillBindings = {
+    preActivate: [...(b.preActivate || [])],
+    byCardType: JSON.parse(JSON.stringify(b.byCardType || {})),
+    review: [...(b.review || [])],
+  };
+  let activeCardKind: NodeKind = 'note';
+  const cardKinds: Array<[NodeKind, string]> = [
+    ['note', 'Note'], ['voice', 'Voice'], ['image', 'Image'], ['video', 'Video'],
+    ['file', 'File'], ['url', 'URL'], ['research', 'Research'], ['task', 'Task'],
+  ];
+
+  const modal = openFormModalHelper({
+    title: 'Setup Skills',
+    mode: 'edit',
+    submitLabel: 'Save',
+    onSubmit: () => {
+      pushUndo();
+      state.story.skillBindings = draft;
+      uiHooks.persistStory(true);
+      uiHooks.renderAll();
+      showStatus(`Saved ${storySkills().length} skill binding(s).`);
+    },
+  });
+
+  const toggleIn = (arr: string[], name: string) => {
+    const idx = arr.indexOf(name);
+    if (idx >= 0) arr.splice(idx, 1);
+    else arr.push(name);
+    modal.setDirty(true);
+    renderSkillsBody();
+  };
+
+  const renderSection = (sectionId: string, label: string, hint: string, selected: string[]) => {
+    const names = Array.from(new Set([...state.availableSkills.map((s) => s.name), ...selected]));
+    return `
+      <div class="field" style="margin-bottom:10px">
+        <label>${label} (${selected.length})</label>
+        <div style="font-size:11px;color:var(--ui-text-muted);margin-bottom:4px">${hint}</div>
+        <div class="skill-chip-list">
+          ${names.map((name) => `<button type="button" class="skill-chip ${selected.includes(name) ? 'active' : ''}" data-sk-sec="${sectionId}" data-sk-name="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join('') || '<span style="font-size:11px;color:var(--ui-text-muted)">No installed skills found.</span>'}
+        </div>
+      </div>
+    `;
+  };
+
+  const renderSkillsBody = () => {
+    const cardList = draft.byCardType?.[activeCardKind] || [];
+    modal.body.innerHTML = `
+      ${renderSection('pre', 'Pre-activation', 'Loaded once before reading any cards.', draft.preActivate || [])}
+      <div class="field" style="margin-bottom:10px">
+        <label>By Card Type</label>
+        <div style="font-size:11px;color:var(--ui-text-muted);margin-bottom:4px">Activated when processing cards of the selected kind.</div>
+        <select id="sk-card-kind" style="margin-bottom:6px">
+          ${cardKinds.map(([k, lbl]) => {
+            const cnt = draft.byCardType?.[k]?.length || 0;
+            return `<option value="${k}" ${activeCardKind === k ? 'selected' : ''}>${lbl}${cnt > 0 ? ` (${cnt})` : ''}</option>`;
+          }).join('')}
+        </select>
+        <div class="skill-chip-list">
+          ${Array.from(new Set([...state.availableSkills.map((s) => s.name), ...cardList])).map((name) => `<button type="button" class="skill-chip ${cardList.includes(name) ? 'active' : ''}" data-sk-sec="card" data-sk-name="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join('') || '<span style="font-size:11px;color:var(--ui-text-muted)">No installed skills found.</span>'}
+        </div>
+      </div>
+      ${renderSection('review', 'Review', 'Run after all cards are drafted (Phase 3 review).', draft.review || [])}
+    `;
+    modal.body.querySelector('#sk-card-kind')?.addEventListener('change', (e) => {
+      activeCardKind = ((e.target as HTMLSelectElement).value as NodeKind) || 'note';
+      renderSkillsBody();
+    });
+    modal.body.querySelectorAll('[data-sk-sec]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const sec = (el as HTMLElement).dataset.skSec!;
+        const name = (el as HTMLElement).dataset.skName!;
+        if (sec === 'pre') {
+          if (!draft.preActivate) draft.preActivate = [];
+          toggleIn(draft.preActivate, name);
+        } else if (sec === 'review') {
+          if (!draft.review) draft.review = [];
+          toggleIn(draft.review, name);
+        } else {
+          if (!draft.byCardType) draft.byCardType = {};
+          if (!draft.byCardType[activeCardKind]) draft.byCardType[activeCardKind] = [];
+          toggleIn(draft.byCardType[activeCardKind]!, name);
+        }
+      });
+    });
+  };
+
+  renderSkillsBody();
+  modal.open();
+}
+
+export function openTaskModal(): void {
+  const modal = openFormModalHelper({
+    title: 'Add Agent Task Card',
+    mode: 'add',
+    runImmediately: {
+      label: 'Run immediately',
+      hint: 'Otherwise queued on canvas for Materialise.',
+      defaultChecked: false,
+    },
+    onSubmit: ({ runImmediately }) => {
+      const title = (modal.body.querySelector('#task-title') as HTMLInputElement | null)?.value.trim() || '';
+      if (!title) throw new Error('Enter a task title first.');
+      const body = (modal.body.querySelector('#task-body') as HTMLTextAreaElement | null)?.value.trim() || '';
+      const timelineId = (modal.body.querySelector('#task-timeline') as HTMLSelectElement | null)?.value ?? 'main';
+      const clusterId = (modal.body.querySelector('#task-cluster') as HTMLSelectElement | null)?.value || '';
+      const node = uiHooks.addNodeToCanvas({ kind: 'task', title, body, timelineId, clusterId });
+      if (runImmediately && node) {
+        void triggerTaskForNode(node);
+      } else if (node) {
+        showStatus('Task card added to canvas.');
+      }
+    },
+  });
+  modal.body.innerHTML = `
+    <div class="field"><label>Task Title</label><input id="task-title" type="text" placeholder="e.g. Summarise group into one card"/></div>
+    <div class="field"><label>Instructions for Host AI</label><textarea id="task-body" rows="4" placeholder="e.g. Summarise all cards in this cluster and replace them with one concise card…"></textarea></div>
+    <div class="field"><label>Attach to Timeline</label><select id="task-timeline">
+      <option value="main">Sacred Timeline</option>
+      ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
+      <option value="">Floating (unattached)</option>
+    </select></div>
+    ${state.story.clusters.length > 0 ? `<div class="field"><label>Target Cluster (optional)</label><select id="task-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+  `;
+  modal.open();
+}
+
+export function openUrlModal(): void {
+  const modal = openFormModalHelper({
+    title: 'Attach URL Reference',
+    mode: 'add',
+    onSubmit: () => {
+      const rawUrl = (modal.body.querySelector('#url-href') as HTMLInputElement | null)?.value.trim() || '';
+      if (!rawUrl) throw new Error('Enter a URL first.');
+      const url = normalizeUrl(rawUrl);
+      const title = (modal.body.querySelector('#url-title') as HTMLInputElement | null)?.value.trim() || rawUrl;
+      const body = (modal.body.querySelector('#url-body') as HTMLTextAreaElement | null)?.value.trim() || '';
+      uiHooks.addNodeToCanvas({ kind: 'url', title, url, body });
+    },
+  });
+  modal.body.innerHTML = `
+    <div class="field"><label>Title</label><input id="url-title" type="text" placeholder="e.g. Research article, reference video"/></div>
+    <div class="field"><label>URL</label><input id="url-href" type="url" placeholder="https://…"/></div>
+    <div class="field"><label>Notes (optional)</label><textarea id="url-body" placeholder="Why this link matters to the story…"></textarea></div>
+  `;
+  modal.open();
+}
+
+export function openBranchModal(): void {
+  const defaultTitle = nextBranchName();
+  const modal = openFormModalHelper({
+    title: 'Add Timeline Branch',
+    mode: 'add',
+    onSubmit: () => {
+      pushUndo();
+      const title = (modal.body.querySelector('#br-title') as HTMLInputElement | null)?.value.trim() || defaultTitle;
+      const forkT = Number((modal.body.querySelector('#br-fork') as HTMLInputElement | null)?.value) || 35;
+      const narrative = (modal.body.querySelector('#br-narrative') as HTMLTextAreaElement | null)?.value.trim() || '';
+      const palette = ['#86EFAC', '#C7D2FE', '#FDA4AF', '#FEF08A', '#99F6E4'];
+      const branchIdx = state.story.timelines.filter((t) => t.id !== 'main').length;
+      const sign = branchIdx % 2 === 0 ? -1 : 1;
+      const offsetY = sign * (145 + Math.floor(branchIdx / 2) * 110);
+      const tl: Timeline = { id: genId('tl'), title, narrative, parentId: 'main', forkT, offsetY, color: palette[branchIdx % palette.length] };
+      state.story.timelines.push(tl);
+      state.selectedTimelineId = tl.id;
+      state.selectedNodeId = null;
+      state.selectedEdgeId = null;
+      state.selectedClusterId = null;
+      uiHooks.persistStory(true);
+      uiHooks.renderAll();
+      showStatus(`Added branch "${title}".`);
+    },
+  });
+  modal.body.innerHTML = `
+    <div class="field"><label>Branch Title</label><input id="br-title" type="text" value="${escapeHtml(defaultTitle)}"/></div>
+    <div class="field"><label>Fork Point (<span id="br-fork-val">35</span>%)</label><input id="br-fork" type="range" min="5" max="90" value="35"/></div>
+    <div class="field"><label>Narrative Arc (optional)</label><textarea id="br-narrative" placeholder="Describe how this branch or subplot weaves into the Sacred Timeline…"></textarea></div>
+  `;
+  modal.body.querySelector('#br-fork')?.addEventListener('input', (e) => {
+    const lbl = modal.body.querySelector('#br-fork-val');
+    if (lbl) lbl.textContent = (e.target as HTMLInputElement).value;
+  });
+  modal.open();
+}
+
+export function openClusterModal(): void {
+  const defaultTitle = nextClusterName();
+  const modal = openFormModalHelper({
+    title: 'New Cluster Group',
+    mode: 'add',
+    onSubmit: () => {
+      pushUndo();
+      const title = (modal.body.querySelector('#cl-title') as HTMLInputElement | null)?.value.trim() || defaultTitle;
+      const color = (modal.body.querySelector('#cl-color') as HTMLSelectElement | null)?.value || '#C7D2FE';
+      const timelineId = (modal.body.querySelector('#cl-timeline') as HTMLSelectElement | null)?.value || '';
+      const cl: StoryCluster = { id: genId('cluster'), title, color, timelineId, timelineT: timelineId ? 50 : undefined };
+      state.story.clusters.push(cl);
+      if (state.selectedNodeId) {
+        const n = state.story.nodes.find((x) => x.id === state.selectedNodeId);
+        if (n) n.clusterId = cl.id;
+      }
+      uiHooks.persistStory(true);
+      uiHooks.renderAll();
+      showStatus(`Created cluster "${title}".`);
+    },
+  });
+  modal.body.innerHTML = `
+    <div class="field"><label>Cluster Name</label><input id="cl-title" type="text" value="${escapeHtml(defaultTitle)}" placeholder="e.g. Characters, Patterns, Act II"/></div>
+    <div class="field"><label>Accent Color</label><select id="cl-color">
+      <option value="#C7D2FE">Periwinkle</option><option value="#86EFAC">Pistachio</option>
+      <option value="#FDA4AF">Strawberry</option><option value="#FEF08A">Lemon</option><option value="#FDBA74">Apricot</option>
+    </select></div>
+    <div class="field"><label>Timeline Anchor (optional)</label><select id="cl-timeline">
+      <option value="">Floating (unattached)</option>
+      ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
+    </select></div>
+  `;
+  modal.open();
+}
+
+export function ensureSettingsDialog(): SettingsDialogHandle {
+  if (state.settingsDialog) return state.settingsDialog;
+  state.settingsDialog = createSettingsDialog({
+    title: 'Ghostwriter Settings',
+    bindShortcut: true,
+    scopes: {
+      workspaceBound: state.workspaceBound,
+      workspaceLabel: state.workspaceInfo.label || state.workspaceDir || undefined,
+      initialScope: 'global',
+      onScopeChange: () => {
+        renderSettingsBody();
+      },
+    },
+    onOpen: () => {
+      void refreshSettingsAndRecorder();
+    },
+  });
+  return state.settingsDialog;
+}
+
+export async function refreshSettingsAndRecorder(): Promise<void> {
+  try {
+    const [recRes, setRes] = await Promise.all([
+      callTool<{ recorder: RecorderStatus }>('app_record_status', {}).catch(() => null),
+      callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_get_settings', {
+        workspace: state.workspaceDir || '',
+      }).catch(() => null),
+    ]);
+    if (recRes?.recorder) state.recorder = recRes.recorder;
+    if (setRes?.settings) state.settingsSnapshot = setRes.settings;
+    if (setRes?.preferences) {
+      state.preferences = setRes.preferences;
+      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+    }
+  } finally {
+    renderSettingsBody();
+  }
+}
+
+function getScopedPref<T>(scope: SettingsScope, key: keyof Preferences, fallback: T): T {
+  const snap = state.settingsSnapshot;
+  if (!snap) {
+    const val = (state.preferences as any)[key];
+    return (val !== undefined ? val : fallback) as T;
+  }
+  if (scope === 'workspace' && snap.workspace_bound) {
+    if (snap.workspace && key in snap.workspace && snap.workspace[key] !== undefined) {
+      return snap.workspace[key] as T;
+    }
+  }
+  if (snap.global && key in snap.global && snap.global[key] !== undefined) {
+    return snap.global[key] as T;
+  }
+  if (snap.defaults && key in snap.defaults && snap.defaults[key] !== undefined) {
+    return snap.defaults[key] as T;
+  }
+  return fallback;
+}
+
+function isKeyOverridden(key: string): boolean {
+  return Boolean(state.settingsSnapshot?.workspace_bound && state.settingsSnapshot.overrides?.includes(key));
+}
+
+async function saveScopedSetting(scope: SettingsScope, patch: Record<string, any>): Promise<void> {
+  try {
+    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_save_settings', {
+      scope,
+      workspace: state.workspaceDir || '',
+      patch,
+    });
+    if (res?.settings) state.settingsSnapshot = res.settings;
+    if (res?.preferences) {
+      state.preferences = res.preferences;
+      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+    }
+    uiHooks.renderCanvasOnly();
+    renderSettingsBody();
+  } catch (err: any) {
+    showStatus(`Could not save setting: ${err?.message || String(err)}`, 4000);
+  }
+}
+
+async function resetWorkspaceSetting(key?: string): Promise<void> {
+  try {
+    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_reset_settings', {
+      workspace: state.workspaceDir || '',
+      key: key || '',
+    });
+    if (res?.settings) state.settingsSnapshot = res.settings;
+    if (res?.preferences) {
+      state.preferences = res.preferences;
+      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+    }
+    uiHooks.renderCanvasOnly();
+    renderSettingsBody();
+    showStatus(key ? `Reset "${key}" to General.` : 'Reset all workspace overrides to General.', 2200);
+  } catch (err: any) {
+    showStatus(`Could not reset setting: ${err?.message || String(err)}`, 4000);
+  }
+}
+
+export function renderSettingsBody(): void {
+  const dlg = ensureSettingsDialog();
+  const scope: SettingsScope = dlg.getScope();
+  const body = dlg.body;
+  const savedMicId = getScopedPref<string>(scope, 'microphoneId', '');
+  const savedSnap = getScopedPref<boolean>(scope, 'snapToTimeline', true);
+  const savedGrid = getScopedPref<boolean>(scope, 'showGrid', true);
+  const savedFmt = getScopedPref<string>(scope, 'defaultFormat', 'short_story');
+  const micOptions = buildMicOptionsHtml(savedMicId);
+
+  body.innerHTML = `
+    <div class="settings-section">
+      <h3>Voice Recording</h3>
+      <div class="field-group">
+        <div class="row-between">
+          <label for="pref-mic">Input Microphone</label>
+          <span id="ov-mic"></span>
+        </div>
+        <div class="row" style="gap:6px">
+          <select id="pref-mic" class="input" style="flex:1" ${!state.recorder.available || state.recorder.recording ? 'disabled' : ''}>
+            ${micOptions}
+          </select>
+          <button class="icon-btn" id="btn-refresh-mics" title="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(14)}</button>
+        </div>
+        <div style="font-size:11px;color:var(--ui-text-muted);margin-top:4px">${escapeHtml(state.recorder.detail)}</div>
+      </div>
+    </div>
+    <div class="settings-section">
+      <h3>Canvas Preferences</h3>
+      <div class="row-between">
+        <label class="row"><input type="checkbox" id="pref-snap" ${savedSnap ? 'checked' : ''}/> Snap dragged nodes to nearby timeline</label>
+        <span id="ov-snap"></span>
+      </div>
+      <div class="row-between">
+        <label class="row"><input type="checkbox" id="pref-grid" ${savedGrid ? 'checked' : ''}/> Show canvas dot grid</label>
+        <span id="ov-grid"></span>
+      </div>
+      <div class="field-group" style="margin-top:6px" id="pref-toolbar-layout-slot"></div>
+      <div class="field-group" style="margin-top:6px">
+        <div class="row-between">
+          <label for="pref-format">Default Materialise Format</label>
+          <span id="ov-format"></span>
+        </div>
+        <select id="pref-format" class="input">
+          <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
+          <option value="blog_post" ${savedFmt === 'blog_post' ? 'selected' : ''}>Blog Post</option>
+          <option value="novel_chapter" ${savedFmt === 'novel_chapter' ? 'selected' : ''}>Novel Chapter</option>
+          <option value="screenplay" ${savedFmt === 'screenplay' ? 'selected' : ''}>Screenplay</option>
+          <option value="essay" ${savedFmt === 'essay' ? 'selected' : ''}>Essay</option>
+        </select>
+      </div>
+      ${state.workspaceBound && (state.settingsSnapshot?.overrides?.length || 0) > 0 ? `
+        <div style="margin-top:8px">
+          <button class="btn-secondary" id="btn-reset-all-ws" style="font-size:11.5px">Reset all workspace overrides</button>
+        </div>
+      ` : ''}
+    </div>
+    <div class="settings-section">
+      <h3>Workspace</h3>
+      <div class="readonly-pill"><strong>${state.workspaceBound ? 'Bound Workspace' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}${state.workspaceDir ? `<div class="path-text">${formatPathHtml(state.workspaceDir)}</div>` : ''}</div>
+    </div>
+  `;
+
+  const toolbarLayoutControl = createToolbarLayoutSetting({
+    label: 'Tool bar layout',
+    defaultLayout: 'scroll',
+    scope,
+    bare: true,
+    snapshot: {
+      globalLayout: (state.settingsSnapshot?.global?.toolbarLayout as ToolbarLayout | undefined),
+      workspaceLayout: (state.settingsSnapshot?.workspace?.toolbarLayout as ToolbarLayout | undefined),
+      workspaceBound: state.workspaceBound,
+      workspaceOverridden: isKeyOverridden('toolbarLayout'),
+      defaultLayout: 'scroll',
+    },
+    onChange: async (layout, targetScope) => {
+      await saveScopedSetting(targetScope, { toolbarLayout: layout });
+      state.responsiveToolbar?.setLayout(layout);
+    },
+    onResetWorkspaceOverride: async () => {
+      await resetWorkspaceSetting('toolbarLayout');
+      state.responsiveToolbar?.setLayout(state.preferences.toolbarLayout === 'wrap' ? 'wrap' : 'scroll');
+    },
+  });
+  body.querySelector('#pref-toolbar-layout-slot')?.appendChild(toolbarLayoutControl.element);
+
+  if (scope === 'workspace' && state.workspaceBound) {
+    body.querySelector('#ov-mic')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('microphoneId'), () => void resetWorkspaceSetting('microphoneId')));
+    body.querySelector('#ov-snap')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('snapToTimeline'), () => void resetWorkspaceSetting('snapToTimeline')));
+    body.querySelector('#ov-grid')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('showGrid'), () => void resetWorkspaceSetting('showGrid')));
+    body.querySelector('#ov-format')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('defaultFormat'), () => void resetWorkspaceSetting('defaultFormat')));
+  }
+
+  body.querySelector('#pref-mic')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    void saveScopedSetting(scope, { microphoneId: val });
+    const chosen = (state.recorder.devices || []).find((d) => d.id === val);
+    showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
+  });
+  body.querySelector('#btn-refresh-mics')?.addEventListener('click', async () => {
+    try {
+      const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
+      state.recorder = st.recorder;
+      renderSettingsBody();
+      showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800);
+    } catch (err: any) {
+      showStatus(`Could not refresh microphones: ${err.message}`, 3000);
+    }
+  });
+  body.querySelector('#pref-snap')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { snapToTimeline: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector('#pref-grid')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { showGrid: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector('#pref-format')?.addEventListener('change', (e) => {
+    void saveScopedSetting(scope, { defaultFormat: (e.target as HTMLSelectElement).value });
+  });
+  body.querySelector('#btn-reset-all-ws')?.addEventListener('click', () => {
+    void resetWorkspaceSetting();
+  });
+}
+
+export async function openSettingsDialog(): Promise<void> {
+  const dlg = ensureSettingsDialog();
+  dlg.setWorkspaceBound(state.workspaceBound, state.workspaceInfo.label || state.workspaceDir || undefined);
+  renderSettingsBody();
+  dlg.open();
+  await refreshSettingsAndRecorder();
+}

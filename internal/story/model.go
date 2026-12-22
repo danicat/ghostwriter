@@ -29,10 +29,55 @@ const (
 	KindVideo        NodeKind = "video"
 	KindFile         NodeKind = "file"
 	KindURL          NodeKind = "url"
-	KindResearch     NodeKind = "research"
-	KindIllustration NodeKind = "illustration"
-	KindTask         NodeKind = "task"
+	KindResearch NodeKind = "research"
+	KindTask     NodeKind = "task"
 )
+
+// SkillBindings maps installed Agent Skills to lifecycle hooks and card types.
+type SkillBindings struct {
+	PreActivate []string              `json:"preActivate,omitempty"`
+	ByCardType  map[NodeKind][]string `json:"byCardType,omitempty"`
+	Review      []string              `json:"review,omitempty"`
+}
+
+// IsEmpty reports whether no skills are bound in any hook or card type.
+func (b SkillBindings) IsEmpty() bool {
+	if len(b.PreActivate) > 0 || len(b.Review) > 0 {
+		return false
+	}
+	for _, list := range b.ByCardType {
+		if len(list) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// AllNames returns the deduplicated list of all referenced skill names in stable order.
+func (b SkillBindings) AllNames() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(names []string) {
+		for _, n := range names {
+			clean := strings.TrimSpace(n)
+			if clean == "" {
+				continue
+			}
+			key := strings.ToLower(clean)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, clean)
+		}
+	}
+	add(b.PreActivate)
+	for _, kind := range []NodeKind{KindNote, KindVoice, KindImage, KindVideo, KindFile, KindURL, KindResearch, KindTask} {
+		add(b.ByCardType[kind])
+	}
+	add(b.Review)
+	return out
+}
 
 // EdgeDirection defines whether an edge is directed (A -> B) or bidirectional (A <-> B).
 type EdgeDirection string
@@ -119,9 +164,9 @@ type Story struct {
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
 	Slug        string     `json:"slug"`
-	Description string     `json:"description,omitempty"`
-	Skills      []string   `json:"skills,omitempty"`
-	FolderPath  string     `json:"folderPath,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	SkillBindings SkillBindings `json:"skillBindings,omitempty"`
+	FolderPath    string        `json:"folderPath,omitempty"`
 	UpdatedAt   string     `json:"updatedAt"`
 	Timelines   []Timeline `json:"timelines"`
 	Nodes       []Node     `json:"nodes"`
@@ -163,9 +208,9 @@ type MaterialiseRequest struct {
 	TargetFormat string   `json:"targetFormat"`
 	CustomFormat string   `json:"customFormat,omitempty"`
 	Instructions string   `json:"instructions,omitempty"`
-	OutputPath   string   `json:"outputPath,omitempty"`
-	Skills       []string `json:"skills,omitempty"`
-	WorkspaceDir string   `json:"workspaceDir,omitempty"`
+	OutputPath    string        `json:"outputPath,omitempty"`
+	SkillBindings SkillBindings `json:"skillBindings,omitempty"`
+	WorkspaceDir  string        `json:"workspaceDir,omitempty"`
 }
 
 // TimelineSlice holds a timeline and its nodes sorted by TimelineT.
@@ -189,7 +234,7 @@ type MaterialiseManifest struct {
 	StorySlug        string          `json:"storySlug,omitempty"`
 	StoryDir         string          `json:"storyDir"`
 	StoryDescription string          `json:"storyDescription,omitempty"`
-	Skills           []string        `json:"skills,omitempty"`
+	SkillBindings    SkillBindings   `json:"skillBindings,omitempty"`
 	ResolvedSkills   []SkillInfo     `json:"resolvedSkills,omitempty"`
 	TargetFormat     string          `json:"targetFormat"`
 	CustomFormat     string          `json:"customFormat,omitempty"`

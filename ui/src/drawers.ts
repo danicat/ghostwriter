@@ -1,0 +1,1169 @@
+/**
+ * Copyright 2026 Daniela Petruzalek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { BootstrapPayload, RecorderStatus, Story, StoryNode } from './types';
+import { resizeStorySpine, SPINE_X0, spineWidth } from './canvas';
+import { icons } from './icons';
+import {
+  app,
+  buildMicOptionsHtml,
+  callTool,
+  defaultCoverMeta,
+  ensureSkillBindings,
+  escapeHtml,
+  formatPathHtml,
+  getPreviewCache,
+  hideTooltip,
+  matchesPickerFilter,
+  normalizeUrl,
+  PickerFilter,
+  pushUndo,
+  setPreviewCache,
+  showStatus,
+  state,
+  storySkills,
+  uiHooks,
+} from './state';
+import {
+  describeTaskScope,
+  handleMaterialiseSubmit,
+  triggerHeroForTimeline,
+  triggerIllustrateForNode,
+  triggerResearchForNode,
+  triggerTaskForNode,
+} from './handoff';
+
+export async function loadPreviewForRelPath(relPath: string, mimeType?: string): Promise<void> {
+  if (!relPath || !state.story.folderPath) return;
+  const key = `${state.story.folderPath}:${relPath}`;
+  if (getPreviewCache(key) !== undefined) return;
+  try {
+    const res = await callTool<{ dataUri: string }>('app_read_asset_preview', {
+      storyDir: state.story.folderPath,
+      relPath,
+      mimeType: mimeType || '',
+    });
+    if (res.dataUri) {
+      setPreviewCache(key, res.dataUri);
+      if (state.activeDrawer === 'inspector') renderDrawer();
+    }
+  } catch {
+    // Asset exceeds 12 MiB inline preview limit.
+  }
+}
+
+export async function loadPreviewForNode(node: StoryNode): Promise<void> {
+  if (!node.assetRelPath || !state.story.folderPath) return;
+  if (node.kind !== 'image' && node.kind !== 'voice' && node.kind !== 'video') return;
+  await loadPreviewForRelPath(node.assetRelPath, node.mimeType);
+}
+
+
+export function renderDrawer(): void {
+  hideTooltip();
+  if (state.draftNewNodeId && (state.activeDrawer !== 'inspector' || state.selectedNodeId !== state.draftNewNodeId)) {
+    uiHooks.resolveDraftNewNode(false);
+    uiHooks.renderCanvasOnly();
+  }
+  const host = document.getElementById('drawer-host');
+  if (!host) return;
+  if (state.activeDrawer === 'none') {
+    host.innerHTML = '';
+    return;
+  }
+
+  if (state.activeDrawer === 'materialise') {
+    const formats = [
+      ['blog_post', 'Blog Post'],
+      ['short_story', 'Short Story'],
+      ['poem', 'Poem'],
+      ['chapter', 'Chapter'],
+      ['book', 'Book'],
+      ['screenplay', 'Screenplay'],
+      ['play', 'Stage Play'],
+      ['outline', 'Outline'],
+      ['custom', 'Custom'],
+    ];
+    host.innerHTML = `
+      <div class="inline-drawer drawer-materialise">
+        <div class="drawer-header">
+          <span>Materialise Narrative</span>
+          <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+        </div>
+        <div class="drawer-body">
+          <div class="field">
+            <label>Output Format</label>
+            <div class="format-grid">
+              ${formats.map(([id, label]) => `
+                <button class="format-chip ${state.materialiseFormat === id ? 'active' : ''}" data-fmt="${id}">${label}</button>
+              `).join('')}
+            </div>
+          </div>
+          ${state.materialiseFormat === 'custom' ? `
+            <div class="field">
+              <label>Custom Format</label>
+              <input id="mat-custom" type="text" placeholder="e.g. Technical blog post, podcast episode" value="${escapeHtml(state.materialiseCustom)}"/>
+            </div>
+          ` : ''}
+          ${(() => {
+            const sb = ensureSkillBindings();
+            const preCount = (sb.preActivate || []).length;
+            const cardCount = Object.values(sb.byCardType || {}).reduce((acc, arr) => acc + (arr?.length || 0), 0);
+            const revCount = (sb.review || []).length;
+            const total = storySkills().length;
+            return `
+              <div class="field">
+                <label>Scoped Skills (${total} active)</label>
+                <div class="row" style="align-items:center;justify-content:space-between;gap:8px">
+                  <span style="font-size:11px;color:var(--ui-text-muted)">Pre: ${preCount} · Cards: ${cardCount} · Review: ${revCount}</span>
+                  <button class="btn-secondary" id="btn-mat-setup-skills" type="button">${icons.skills(13)}<span>Setup Skills</span></button>
+                </div>
+              </div>
+            `;
+          })()}
+          <div class="field">
+            <label>Style &amp; Direction (optional)</label>
+            <textarea id="mat-instructions" placeholder="Voice, tone, POV, pacing, or anything Gemini should emphasise…">${escapeHtml(state.materialiseInstructions)}</textarea>
+          </div>
+          <div class="field">
+            <label>Output File Name (optional)</label>
+            <input id="mat-output" type="text" placeholder="e.g. draft.md" value="${escapeHtml(state.materialiseOutput)}"/>
+          </div>
+          <button class="btn-primary" id="btn-run-materialise">${icons.materialise(15)}<span>Send to Gemini to Materialise</span></button>
+        </div>
+      </div>
+    `;
+    document.getElementById('drawer-close')?.addEventListener('click', () => { state.activeDrawer = 'none'; renderDrawer(); });
+    host.querySelectorAll('.format-chip').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.materialiseFormat = (el as HTMLElement).dataset.fmt || 'short_story';
+        renderDrawer();
+      });
+    });
+    document.getElementById('btn-mat-setup-skills')?.addEventListener('click', () => void uiHooks.openSkillsModal());
+    document.getElementById('mat-custom')?.addEventListener('input', (e) => { state.materialiseCustom = (e.target as HTMLInputElement).value; });
+    document.getElementById('mat-instructions')?.addEventListener('input', (e) => { state.materialiseInstructions = (e.target as HTMLTextAreaElement).value; });
+    document.getElementById('mat-output')?.addEventListener('input', (e) => { state.materialiseOutput = (e.target as HTMLInputElement).value; });
+    document.getElementById('btn-run-materialise')?.addEventListener('click', () => void handleMaterialiseSubmit());
+    return;
+  }
+
+
+  if (state.activeDrawer === 'stories') {
+    const liveStories = state.stories.map((st) => (
+      st.folderPath === state.story.folderPath
+        ? { ...st, title: state.story.title, nodeCount: state.story.nodes.length, updatedAt: state.story.updatedAt }
+        : st
+    ));
+    host.innerHTML = `
+      <div class="inline-drawer drawer-left">
+        <div class="drawer-header">
+          <span>Stories</span>
+          <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+        </div>
+        <div class="drawer-body">
+          <div class="readonly-pill">
+            <strong>${state.workspaceBound ? 'Workspace' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}
+            ${state.story.folderPath ? `<div class="path-text">${formatPathHtml(state.story.folderPath)}</div>` : ''}
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn-secondary" id="btn-open-story-bundle" style="flex:1">${icons.folder(13)} Open Bundle…</button>
+            <button class="btn-secondary" id="btn-save-story-as" style="flex:1">${icons.file(13)} Save Copy As…</button>
+          </div>
+          <div class="field">
+            <label>Rename Current Story</label>
+            <div class="row">
+              <input id="rename-story-title" type="text" value="${escapeHtml(state.story.title)}"/>
+              <button class="btn-primary" id="btn-rename-story" title="Save story name">${icons.check(14)}</button>
+            </div>
+          </div>
+          <div class="section-divider"></div>
+          <div class="field">
+            <label>New Story</label>
+            <div class="row">
+              <input id="new-story-title" type="text" placeholder="Story title…"/>
+              <button class="btn-secondary" id="btn-create-story" title="Create new story">${icons.plus(14)}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Available Stories (${liveStories.length})</label>
+            ${liveStories.map((st) => `
+              <div class="list-item ${st.folderPath === state.story.folderPath ? 'active' : ''}" data-story-dir="${escapeHtml(st.folderPath)}">
+                <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  <strong>${escapeHtml(st.title)}</strong>
+                  <div style="font-size:11px;color:var(--ui-text-muted)">${st.nodeCount} ${st.nodeCount === 1 ? 'node' : 'nodes'} · ${st.scope === 'recent' && st.projectName ? `${escapeHtml(st.projectName)} · recent` : escapeHtml(st.scope)}</div>
+                </div>
+              </div>
+            `).join('') || '<div style="font-size:12px;color:var(--ui-text-muted)">No stories yet.</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('drawer-close')?.addEventListener('click', () => { state.activeDrawer = 'none'; renderDrawer(); });
+    const doRename = async () => {
+      const inp = document.getElementById('rename-story-title') as HTMLInputElement;
+      const next = inp.value.trim();
+      if (!next) return;
+      pushUndo();
+      state.story.title = next;
+      try {
+        const res = await callTool<{ story?: Story }>('app_save_story', {
+          story: state.story,
+          baseRevision: state.story.revision || 0,
+        });
+        if (res?.story) {
+          if (res.story.folderPath && res.story.folderPath !== state.story.folderPath) {
+            state.previewCache.clear();
+          }
+          state.story = res.story;
+          ensureSkillBindings();
+        }
+        const listed = await callTool<any>('app_list_stories', { workspace: state.workspaceDir });
+        state.stories = listed.stories || state.stories;
+        uiHooks.renderAll();
+        showStatus(`Renamed story to "${next}".`);
+      } catch (err: any) {
+        showStatus(`Rename failed: ${err.message}`, 4000);
+      }
+    };
+    document.getElementById('btn-rename-story')?.addEventListener('click', () => void doRename());
+    document.getElementById('rename-story-title')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void doRename();
+      }
+    });
+    document.getElementById('btn-open-story-bundle')?.addEventListener('click', () => {
+      void uiHooks.openKitFilePicker('open');
+    });
+    document.getElementById('btn-save-story-as')?.addEventListener('click', () => {
+      void uiHooks.openKitFilePicker('save');
+    });
+    document.getElementById('btn-create-story')?.addEventListener('click', async () => {
+      const inp = document.getElementById('new-story-title') as HTMLInputElement;
+      const title = inp.value.trim() || 'Untitled Story';
+      try {
+        const res = await callTool<BootstrapPayload>('app_create_story', { title, baseDir: state.workspaceDir });
+        state.activeDrawer = 'none';
+        uiHooks.applyBootstrap(res);
+        showStatus(`Created "${title}".`);
+      } catch (err: any) {
+        showStatus(`Create failed: ${err.message}`, 4000);
+      }
+    });
+    host.querySelectorAll('[data-story-dir]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const dir = (el as HTMLElement).dataset.storyDir!;
+        try {
+          const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: dir });
+          state.activeDrawer = 'none';
+          uiHooks.applyBootstrap(res);
+        } catch (err: any) {
+          showStatus(`Open failed: ${err.message}`, 4000);
+        }
+      });
+    });
+    return;
+  }
+
+  if (state.activeDrawer === 'picker') {
+    const title = state.pickerMode === 'open-story'
+      ? 'Open Story Bundle (*.ghostwriter)'
+      : state.pickerMode === 'save-story'
+        ? 'Save Story Copy As…'
+        : state.pickerMode === 'export-png'
+          ? 'Export Timeline PNG To…'
+          : state.pickerMode === 'hero'
+            ? 'Attach Timeline Hero Image'
+            : state.pickerMode === 'node-image'
+              ? 'Attach Image to Card'
+              : state.pickerFilter === 'image'
+                ? 'Attach Image'
+                : state.pickerFilter === 'video'
+                  ? 'Attach Video'
+                  : 'Attach Local File';
+    const isFolderPicker = state.pickerMode === 'open-story' || state.pickerMode === 'save-story' || state.pickerMode === 'export-png';
+    const visibleEntries = isFolderPicker
+      ? state.pickerEntries.filter((e) => e.isDir)
+      : state.pickerEntries.filter(matchesPickerFilter);
+
+    host.innerHTML = `
+      <div class="inline-drawer drawer-left">
+        <div class="drawer-header">
+          <span>${title}</span>
+          <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+        </div>
+        <div class="drawer-body">
+          ${state.pickerMode === 'save-story' ? `
+            <div class="row" style="gap:6px">
+              <button class="btn-primary" id="picker-save-here" style="flex:1">${icons.check(14)} Save "${escapeHtml(state.story.title)}" Here</button>
+              <button class="btn-secondary" id="picker-cancel">Cancel</button>
+            </div>
+          ` : ''}
+          ${state.pickerMode === 'export-png' ? `
+            <div class="row" style="gap:6px">
+              <button class="btn-primary" id="picker-export-here" style="flex:1">${icons.exportImage(14)} Export PNG Here</button>
+              <button class="btn-secondary" id="picker-cancel">Cancel</button>
+            </div>
+          ` : ''}
+          ${state.pickerMode === 'open-story' ? `
+            <div class="row-between">
+              <span style="font-size:11px;color:var(--ui-text-muted)">Select a <code>*.ghostwriter</code> folder to open.</span>
+              <button class="btn-secondary" id="picker-cancel" style="padding:3px 8px;font-size:11px">Cancel</button>
+            </div>
+          ` : ''}
+          ${state.pickerMode === 'file' ? `
+            <div class="row">
+              <button class="skill-chip ${state.pickerFilter === 'all' ? 'active' : ''}" data-pfilter="all">All</button>
+              <button class="skill-chip ${state.pickerFilter === 'image' ? 'active' : ''}" data-pfilter="image">Images</button>
+              <button class="skill-chip ${state.pickerFilter === 'video' ? 'active' : ''}" data-pfilter="video">Videos</button>
+            </div>
+          ` : ''}
+          <div class="row-between">
+            <span class="path-text" style="margin-top:0;min-width:0;flex:1" title="${escapeHtml(state.pickerDir)}">${formatPathHtml(state.pickerDir)}</span>
+            ${state.pickerParent ? `<button class="btn-secondary" id="picker-up" style="padding:3px 7px;font-size:11px;flex-shrink:0">${icons.chevronUp(12)} Up</button>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;max-height:240px;overflow-y:auto">
+            ${visibleEntries.map((ent) => `
+              <div class="list-item" data-path="${escapeHtml(ent.path)}" data-isdir="${ent.isDir ? '1' : '0'}" data-isstory="${ent.isStory ? '1' : '0'}">
+                <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  ${ent.isDir ? icons.folder(14) : (state.pickerFilter === 'image' ? icons.image(14) : state.pickerFilter === 'video' ? icons.video(14) : icons.file(14))}
+                  <span>${escapeHtml(ent.name)}</span>
+                </span>
+              </div>
+            `).join('') || `<div style="font-size:12px;color:var(--ui-text-muted)">${isFolderPicker ? 'No subfolders here.' : 'No matching files in this folder.'}</div>`}
+          </div>
+          ${state.pickerMode === 'file' && (state.pickerFilter === 'image' || state.pickerFilter === 'video') ? `
+            <div class="section-divider"></div>
+            <div class="field">
+              <label>Or paste ${state.pickerFilter} URL</label>
+              <div class="row">
+                <input id="picker-media-url" type="url" placeholder="https://…"/>
+                <button class="btn-secondary" id="picker-add-url">Add</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+    const closePicker = () => {
+      state.activeDrawer = state.pickerReturnDrawer;
+      state.pickerReturnDrawer = 'none';
+      renderDrawer();
+    };
+    document.getElementById('drawer-close')?.addEventListener('click', closePicker);
+    document.getElementById('picker-cancel')?.addEventListener('click', closePicker);
+    host.querySelectorAll('[data-pfilter]').forEach((el) => {
+      el.addEventListener('click', () => {
+        state.pickerFilter = ((el as HTMLElement).dataset.pfilter as PickerFilter) || 'all';
+        renderDrawer();
+      });
+    });
+    document.getElementById('picker-up')?.addEventListener('click', () => void uiHooks.openDirectoryPicker(state.pickerMode, state.pickerParent, state.pickerFilter, state.pickerTargetId, state.pickerReturnDrawer));
+    document.getElementById('picker-export-here')?.addEventListener('click', async () => {
+      if (!state.pickerDir) return;
+      const dest = state.pickerDir;
+      state.activeDrawer = 'none';
+      state.pickerReturnDrawer = 'none';
+      renderDrawer();
+      await uiHooks.exportTimelineAsPNG(dest);
+    });
+    document.getElementById('picker-save-here')?.addEventListener('click', async () => {
+      if (!state.pickerDir) return;
+      try {
+        const res = await callTool<BootstrapPayload & { savedPath?: string }>('app_save_story_as', {
+          story: state.story,
+          targetDir: state.pickerDir,
+        });
+        state.activeDrawer = 'none';
+        uiHooks.applyBootstrap(res);
+        showStatus(`Saved story to ${res.savedPath || state.story.folderPath}`, 5000);
+      } catch (err: any) {
+        showStatus(`Save failed: ${err.message}`, 5000);
+      }
+    });
+    document.getElementById('picker-add-url')?.addEventListener('click', () => {
+      const url = (document.getElementById('picker-media-url') as HTMLInputElement).value.trim();
+      if (!url) return;
+      const kind = state.pickerFilter === 'image' ? 'image' : 'video';
+      uiHooks.addNodeToCanvas({ kind, title: kind === 'image' ? 'Image Link' : 'Video Link', url });
+      showStatus(`Added ${kind} URL node.`);
+    });
+    host.querySelectorAll('[data-path]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const p = (el as HTMLElement).dataset.path!;
+        const isDir = (el as HTMLElement).dataset.isdir === '1';
+        const isStory = (el as HTMLElement).dataset.isstory === '1';
+        if (state.pickerMode === 'open-story' && isStory) {
+          try {
+            const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: p });
+            state.activeDrawer = 'none';
+            uiHooks.applyBootstrap(res);
+            showStatus(`Opened ${res.story?.title || p}`);
+          } catch (err: any) {
+            showStatus(`Open failed: ${err.message}`, 4500);
+          }
+          return;
+        }
+        if (isDir) {
+          void uiHooks.openDirectoryPicker(state.pickerMode, p, state.pickerFilter, state.pickerTargetId, state.pickerReturnDrawer);
+          return;
+        }
+        if (state.pickerMode === 'hero' && state.pickerTargetId) {
+          try {
+            const res = await callTool<any>('app_import_file', { storyDir: state.story.folderPath, srcPath: p });
+            const tl = state.story.timelines.find((t) => t.id === state.pickerTargetId);
+            if (tl) {
+              pushUndo();
+              tl.heroRelPath = res.relPath;
+              tl.heroAbsPath = res.absPath;
+              tl.heroMimeType = res.mimeType;
+              state.selectedTimelineId = tl.id;
+              state.activeDrawer = 'inspector';
+              uiHooks.persistStory(true);
+              uiHooks.renderAll();
+              showStatus(`Attached hero image: ${res.title}`);
+            }
+          } catch (err: any) {
+            showStatus(`Attach hero failed: ${err.message}`, 4500);
+          }
+          return;
+        }
+        if (state.pickerMode === 'node-image' && state.pickerTargetId) {
+          try {
+            const res = await callTool<any>('app_import_file', { storyDir: state.story.folderPath, srcPath: p });
+            const node = state.story.nodes.find((n) => n.id === state.pickerTargetId);
+            if (node) {
+              pushUndo();
+              node.assetRelPath = res.relPath;
+              node.assetAbsPath = res.absPath;
+              node.mimeType = res.mimeType;
+              node.sizeBytes = res.sizeBytes;
+              state.selectedNodeId = node.id;
+              state.activeDrawer = 'inspector';
+              uiHooks.persistStory(true);
+              uiHooks.renderAll();
+              showStatus(`Attached ${res.title}.`);
+            }
+          } catch (err: any) {
+            showStatus(`Attach failed: ${err.message}`, 4500);
+          }
+          return;
+        }
+        if (state.pickerMode === 'file') {
+          try {
+            const res = await callTool<any>('app_import_file', { storyDir: state.story.folderPath, srcPath: p });
+            uiHooks.addNodeToCanvas({
+              kind: res.kind,
+              title: res.title,
+              assetRelPath: res.relPath,
+              assetAbsPath: res.absPath,
+              mimeType: res.mimeType,
+              sizeBytes: res.sizeBytes,
+            });
+            showStatus(`Attached ${res.title}.`);
+          } catch (err: any) {
+            showStatus(`Attach failed: ${err.message}`, 4500);
+          }
+        }
+      });
+    });
+    return;
+  }
+
+
+  if (state.activeDrawer === 'inspector') {
+    if (state.selectedNodeId) {
+      const node = state.story.nodes.find((n) => n.id === state.selectedNodeId);
+      if (!node) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
+      void loadPreviewForNode(node);
+      if (node.kind === 'voice') {
+        void uiHooks.ensureVoiceDevicesLoaded();
+      }
+      const previewUri = node.assetRelPath ? getPreviewCache(`${state.story.folderPath}:${node.assetRelPath}`) : undefined;
+      const isUnreviewed = Boolean(node.tags?.includes('unreviewed'));
+      const isDraftNew = node.id === state.draftNewNodeId;
+      const origSnapshot = !isDraftNew ? JSON.stringify({
+        title: node.title,
+        body: node.body || '',
+        url: node.url || '',
+        timelineId: node.timelineId || '',
+        timelineT: Math.round(node.timelineT || 0),
+        clusterId: node.clusterId || '',
+        citation: Boolean(node.citation),
+        copyeditOnly: Boolean(node.copyeditOnly),
+      }) : '';
+
+      host.innerHTML = `
+        <div class="inline-drawer drawer-right">
+          <div class="drawer-header">
+            <span>${isDraftNew ? 'New Note' : `Inspect ${escapeHtml(node.kind.toUpperCase())}`}</span>
+            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+          </div>
+          <div class="drawer-body">
+            ${isUnreviewed ? `
+              <div class="review-banner">
+                <strong>Agent research finding — needs review</strong>
+                <div class="row">
+                  <button class="btn-primary" id="ins-approve" style="flex:1;padding:5px 8px">${icons.check(13)}<span>Keep</span></button>
+                  <button class="btn-danger" id="ins-discard" style="flex:1;padding:5px 8px">${icons.trash(13)}<span>Discard</span></button>
+                </div>
+              </div>
+            ` : ''}
+            ${previewUri && node.kind === 'image' ? `<img class="preview-img" src="${previewUri}" alt="${escapeHtml(node.title)}"/>` : ''}
+            ${previewUri && node.kind === 'voice' ? `<audio class="preview-audio" controls src="${previewUri}"></audio>` : ''}
+            ${node.kind === 'voice' ? (() => {
+              const isRecThis = state.recorder.recording && state.recordingNodeId === node.id;
+              const isRecOther = state.recorder.recording && state.recordingNodeId !== node.id;
+              const micOpts = buildMicOptionsHtml(state.preferences.microphoneId || '');
+              return `
+                <div class="voice-recorder-box">
+                  <div class="row" style="gap:6px">
+                    <select id="ins-voice-mic" class="input" style="flex:1" ${!state.recorder.available || state.recorder.recording ? 'disabled' : ''}>${micOpts}</select>
+                    <button class="icon-btn" id="ins-voice-refresh-mics" title="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(13)}</button>
+                  </div>
+                  <button class="${isRecThis ? 'btn-danger' : 'btn-voice-record'}" id="ins-voice-record" ${!state.recorder.available || isRecOther ? 'disabled' : ''}>
+                    ${isRecThis ? icons.stop(14) : icons.mic(14)}
+                    <span id="ins-voice-record-label">${isRecThis ? `Stop Recording (${state.recSeconds}s)` : (node.assetRelPath ? 'Re-record Voice Note' : 'Record Voice Note')}</span>
+                  </button>
+                </div>
+              `;
+            })() : ''}
+            ${previewUri && node.kind === 'video' ? `<video class="preview-video" controls src="${previewUri}"></video>` : ''}
+            <div class="field">
+              <label>Title</label>
+              <input id="ins-title" type="text" value="${escapeHtml(node.title)}"/>
+            </div>
+            ${(node.kind === 'url' || node.url) ? `
+              <div class="field">
+                <label>URL</label>
+                <div class="row">
+                  <input id="ins-url" type="url" value="${escapeHtml(node.url || '')}"/>
+                  ${node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks ? `<button class="btn-secondary" id="ins-open-url" title="Open URL in browser">${icons.externalLink(14)}</button>` : ''}
+                </div>
+              </div>
+            ` : ''}
+            <div class="field">
+              <label>${node.kind === 'research' ? 'Research Focus / Prompt' : node.kind === 'image' ? 'Image / Diagram Prompt or Caption' : node.kind === 'task' ? 'Task Instructions for Agent' : 'Notes / Caption'}</label>
+              <textarea id="ins-body" placeholder="${node.kind === 'task' ? 'e.g. Summarise this cluster and replace them with one card, or split this beat into 3 cards…' : 'Story beat, diagram prompt, research focus, or context for Gemini…'}">${escapeHtml(node.body || '')}</textarea>
+            </div>
+            ${node.kind === 'note' ? `
+              <div class="note-flags">
+                <label class="flag-toggle">
+                  <input id="ins-citation" type="checkbox" ${node.citation ? 'checked' : ''}/>
+                  <span><strong>Citation</strong><span class="flag-toggle-hint">Preserve the full quote verbatim when materialising.</span></span>
+                </label>
+                <label class="flag-toggle">
+                  <input id="ins-copyedit-only" type="checkbox" ${node.copyeditOnly ? 'checked' : ''}/>
+                  <span><strong>Copyedit only</strong><span class="flag-toggle-hint">Take at face value; fix typos and grammar without changing tone or voice.</span></span>
+                </label>
+              </div>
+            ` : ''}
+            ${node.kind === 'research' ? `
+              <button class="btn-primary" id="ins-run-research">${icons.search(14)}<span>Run Research Agent</span></button>
+            ` : ''}
+            ${node.kind === 'task' ? (() => {
+              const scope = describeTaskScope(node);
+              const isDone = Boolean(node.tags?.includes('task-done'));
+              return `
+                <div class="task-scope-box">
+                  <strong>Target Scope (${isDone ? 'Done' : 'Queued for Materialise'})</strong>
+                  <span>${escapeHtml(scope.summaryText)}</span>
+                </div>
+                <div class="row">
+                  <button class="btn-primary" id="ins-run-task" style="flex:1">${icons.task(14)}<span>Run Task Now</span></button>
+                  <button class="btn-secondary" id="ins-toggle-task-done">${isDone ? 'Reopen' : 'Mark Done'}</button>
+                </div>
+              `;
+            })() : ''}
+            ${node.kind === 'image' ? `
+              <div class="row">
+                <button class="btn-primary" id="ins-run-illustrate" style="flex:1">${icons.illustrate(14)}<span>${node.assetRelPath ? 'Regenerate' : 'Generate'} (Host AI)</span></button>
+                <button class="btn-secondary" id="ins-attach-ill-img" title="Attach or replace image file">${icons.image(14)}<span>${node.assetRelPath ? 'Replace' : 'Attach'}</span></button>
+              </div>
+            ` : ''}
+            <div class="field">
+              <label>Timeline Anchor</label>
+              <select id="ins-timeline">
+                <option value="">Floating (unattached)</option>
+                ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${node.timelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
+              </select>
+            </div>
+            ${node.timelineId ? `
+              <div class="field">
+                <label>Timeline Position (${Math.round(node.timelineT)}%)</label>
+                <input id="ins-t" type="range" min="0" max="100" value="${Math.round(node.timelineT)}"/>
+              </div>
+            ` : ''}
+            <div class="field">
+              <label>Cluster</label>
+              <select id="ins-cluster">
+                <option value="">None</option>
+                ${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}" ${node.clusterId === cl.id ? 'selected' : ''}>${escapeHtml(cl.title)}</option>`).join('')}
+              </select>
+            </div>
+            ${node.assetRelPath ? `<div class="path-text">Asset: ${formatPathHtml(node.assetRelPath)}</div>` : ''}
+            ${isDraftNew ? `
+              <div class="row">
+                <button class="btn-primary" id="ins-save-draft" style="flex:1">${icons.plus(14)}<span>Add</span></button>
+                <button class="btn-secondary" id="ins-cancel-draft">Cancel</button>
+              </div>
+            ` : `
+              <div class="row" style="margin-bottom:6px">
+                <button class="btn-primary" id="ins-save-existing" style="flex:1" disabled>${icons.check(14)}<span>Save</span></button>
+                <button class="btn-secondary" id="ins-cancel-existing">Cancel</button>
+              </div>
+              <div class="row-between">
+                <button class="btn-secondary" id="ins-connect">${icons.connect(14)}<span>Connect From Here</span></button>
+                <button class="btn-danger" id="ins-delete">${icons.trash(14)}<span>Delete</span></button>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+      document.getElementById('drawer-close')?.addEventListener('click', () => {
+        if (isDraftNew) {
+          uiHooks.resolveDraftNewNode(true);
+          state.activeDrawer = 'none';
+          renderDrawer();
+          return;
+        }
+        state.activeDrawer = 'none';
+        renderDrawer();
+      });
+      document.getElementById('ins-cancel-draft')?.addEventListener('click', () => {
+        uiHooks.cancelDraftNewNode(true);
+      });
+      document.getElementById('ins-save-draft')?.addEventListener('click', () => {
+        uiHooks.commitDraftNewNode();
+        state.activeDrawer = 'none';
+        uiHooks.renderAll();
+      });
+      if (!isDraftNew) {
+        const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
+        const syncDirty = () => {
+          if (!saveBtn) return;
+          const cur = JSON.stringify({
+            title: node.title,
+            body: node.body || '',
+            url: node.url || '',
+            timelineId: node.timelineId || '',
+            timelineT: Math.round(node.timelineT || 0),
+            clusterId: node.clusterId || '',
+            citation: Boolean(node.citation),
+            copyeditOnly: Boolean(node.copyeditOnly),
+          });
+          saveBtn.disabled = cur === origSnapshot;
+        };
+        ['ins-title', 'ins-body', 'ins-url', 'ins-timeline', 'ins-t', 'ins-cluster', 'ins-citation', 'ins-copyedit-only'].forEach((id) => {
+          const el = document.getElementById(id);
+          el?.addEventListener('input', syncDirty);
+          el?.addEventListener('change', syncDirty);
+        });
+        saveBtn?.addEventListener('click', () => {
+          if (node.url) node.url = normalizeUrl(node.url);
+          uiHooks.persistStory(true);
+          state.activeDrawer = 'none';
+          uiHooks.renderAll();
+          showStatus(`Saved "${node.title}".`, 1800);
+        });
+        document.getElementById('ins-cancel-existing')?.addEventListener('click', () => {
+          state.activeDrawer = 'none';
+          renderDrawer();
+        });
+      }
+      document.getElementById('ins-approve')?.addEventListener('click', () => {
+        pushUndo();
+        node.tags = (node.tags || []).filter((t) => t !== 'unreviewed');
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+        showStatus('Marked finding as reviewed.');
+      });
+      const deleteNode = () => {
+        pushUndo();
+        state.deletedNodeIds.add(node.id);
+        state.story.edges.forEach((e) => { if (e.sourceId === node.id || e.targetId === node.id) state.deletedEdgeIds.add(e.id); });
+        state.story.nodes = state.story.nodes.filter((n) => n.id !== node.id);
+        state.story.edges = state.story.edges.filter((e) => e.sourceId !== node.id && e.targetId !== node.id);
+        state.selectedNodeId = null;
+        state.activeDrawer = 'none';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      };
+      document.getElementById('ins-discard')?.addEventListener('click', deleteNode);
+      document.getElementById('ins-delete')?.addEventListener('click', deleteNode);
+      document.getElementById('ins-run-research')?.addEventListener('click', () => void triggerResearchForNode(node));
+      document.getElementById('ins-run-task')?.addEventListener('click', () => void triggerTaskForNode(node));
+      document.getElementById('ins-toggle-task-done')?.addEventListener('click', () => {
+        pushUndo();
+        const isDone = Boolean(node.tags?.includes('task-done'));
+        node.tags = isDone
+          ? (node.tags || []).filter((t) => t !== 'task-done')
+          : [...(node.tags || []), 'task-done'];
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('ins-run-illustrate')?.addEventListener('click', () => void triggerIllustrateForNode(node));
+      document.getElementById('ins-attach-ill-img')?.addEventListener('click', () => void uiHooks.openDirectoryPicker('node-image', state.workspaceDir, 'image', node.id));
+      document.getElementById('ins-voice-record')?.addEventListener('click', () => void uiHooks.toggleRecordingForNode(node.id));
+      document.getElementById('ins-voice-mic')?.addEventListener('change', (e) => {
+        state.preferences.microphoneId = (e.target as HTMLSelectElement).value;
+        void callTool('app_save_preferences', { preferences: state.preferences });
+        const chosen = (state.recorder.devices || []).find((d) => d.id === state.preferences.microphoneId);
+        showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
+      });
+      document.getElementById('ins-voice-refresh-mics')?.addEventListener('click', async () => {
+        try {
+          const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
+          state.recorder = st.recorder;
+          renderDrawer();
+          showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800);
+        } catch (err: any) {
+          showStatus(`Could not refresh microphones: ${err.message}`, 3000);
+        }
+      });
+      document.getElementById('ins-title')?.addEventListener('input', (e) => {
+        node.title = (e.target as HTMLInputElement).value;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('ins-title')?.addEventListener('keydown', (e) => {
+        if (isDraftNew && e.key === 'Enter') {
+          e.preventDefault();
+          uiHooks.resolveDraftNewNode(false);
+          state.activeDrawer = 'none';
+          uiHooks.renderAll();
+        }
+      });
+      document.getElementById('ins-url')?.addEventListener('input', (e) => {
+        node.url = (e.target as HTMLInputElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('ins-open-url')?.addEventListener('click', () => {
+        if (node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks) {
+          void app.openLink({ url: node.url });
+        }
+      });
+      document.getElementById('ins-body')?.addEventListener('input', (e) => {
+        node.body = (e.target as HTMLTextAreaElement).value;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('ins-citation')?.addEventListener('change', (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          node.citation = checked;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        pushUndo();
+        node.citation = checked;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory(true);
+      });
+      document.getElementById('ins-copyedit-only')?.addEventListener('change', (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          node.copyeditOnly = checked;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        pushUndo();
+        node.copyeditOnly = checked;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory(true);
+      });
+      document.getElementById('ins-timeline')?.addEventListener('change', (e) => {
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          node.timelineId = (e.target as HTMLSelectElement).value;
+          uiHooks.renderAll();
+          return;
+        }
+        pushUndo();
+        node.timelineId = (e.target as HTMLSelectElement).value;
+        uiHooks.renderAll();
+        uiHooks.persistStory(true);
+      });
+      document.getElementById('ins-t')?.addEventListener('input', (e) => {
+        node.timelineT = Number((e.target as HTMLInputElement).value);
+        node.x = SPINE_X0 + (node.timelineT / 100) * spineWidth(state.story);
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('ins-cluster')?.addEventListener('change', (e) => {
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          node.clusterId = (e.target as HTMLSelectElement).value;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        pushUndo();
+        node.clusterId = (e.target as HTMLSelectElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory(true);
+      });
+      document.getElementById('ins-connect')?.addEventListener('click', () => {
+        state.branchMode = false;
+        state.connectMode = true;
+        state.connectFromId = node.id;
+        state.activeDrawer = 'none';
+        uiHooks.renderAll();
+      });
+      return;
+    }
+
+    if (state.selectedClusterId) {
+      const cl = state.story.clusters.find((c) => c.id === state.selectedClusterId);
+      if (!cl) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
+      const memberCount = state.story.nodes.filter((n) => n.clusterId === cl.id).length;
+      host.innerHTML = `
+        <div class="inline-drawer drawer-right">
+          <div class="drawer-header">
+            <span>Inspect Cluster</span>
+            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+          </div>
+          <div class="drawer-body">
+            <div style="font-size:11px;color:var(--ui-text-muted)">Drag the cluster title pill on the canvas to move all ${memberCount} member node(s) together.</div>
+            <div class="field">
+              <label>Cluster Name</label>
+              <input id="cl-edit-title" type="text" value="${escapeHtml(cl.title)}"/>
+            </div>
+            <div class="field">
+              <label>Accent Color</label>
+              <select id="cl-edit-color">
+                ${[
+                  ['#C7D2FE', 'Periwinkle'],
+                  ['#86EFAC', 'Pistachio'],
+                  ['#FDA4AF', 'Strawberry'],
+                  ['#FEF08A', 'Lemon'],
+                  ['#FDBA74', 'Apricot'],
+                ].map(([hex, label]) => `<option value="${hex}" ${(cl.color || '#C7D2FE') === hex ? 'selected' : ''}>${label}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Timeline Anchor</label>
+              <select id="cl-edit-timeline">
+                <option value="">Floating (unattached)</option>
+                ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${cl.timelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
+              </select>
+            </div>
+            ${cl.timelineId ? `
+              <div class="field">
+                <label>Timeline Position (${Math.round(cl.timelineT ?? 50)}%)</label>
+                <input id="cl-edit-t" type="range" min="0" max="100" value="${Math.round(cl.timelineT ?? 50)}"/>
+              </div>
+            ` : ''}
+            <div class="row-between">
+              <button class="btn-secondary" id="cl-connect">${icons.connect(14)}<span>Connect From Cluster</span></button>
+              <button class="btn-danger" id="cl-delete">${icons.trash(14)}<span>Ungroup &amp; Delete</span></button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('drawer-close')?.addEventListener('click', () => { state.activeDrawer = 'none'; renderDrawer(); });
+      document.getElementById('cl-edit-title')?.addEventListener('input', (e) => {
+        cl.title = (e.target as HTMLInputElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('cl-edit-color')?.addEventListener('change', (e) => {
+        pushUndo();
+        cl.color = (e.target as HTMLSelectElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory(true);
+      });
+      document.getElementById('cl-edit-timeline')?.addEventListener('change', (e) => {
+        pushUndo();
+        cl.timelineId = (e.target as HTMLSelectElement).value;
+        if (cl.timelineId && cl.timelineT == null) {
+          const members = state.story.nodes.filter((n) => n.clusterId === cl.id);
+          const sw = spineWidth(state.story);
+          const avgX = members.length > 0 ? members.reduce((acc, n) => acc + n.x, 0) / members.length : SPINE_X0 + sw / 2;
+          cl.timelineT = Math.max(0, Math.min(100, ((avgX - SPINE_X0) / sw) * 100));
+        }
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('cl-edit-t')?.addEventListener('input', (e) => {
+        cl.timelineT = Number((e.target as HTMLInputElement).value);
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('cl-connect')?.addEventListener('click', () => {
+        state.branchMode = false;
+        state.connectMode = true;
+        state.connectStyle = 'solid';
+        state.connectFromId = cl.id;
+        state.activeDrawer = 'none';
+        uiHooks.renderAll();
+      });
+      document.getElementById('cl-delete')?.addEventListener('click', () => {
+        pushUndo();
+        state.deletedClusterIds.add(cl.id);
+        state.story.edges.forEach((e) => { if (e.sourceId === cl.id || e.targetId === cl.id) state.deletedEdgeIds.add(e.id); });
+        state.story.clusters = state.story.clusters.filter((c) => c.id !== cl.id);
+        state.story.nodes.forEach((n) => { if (n.clusterId === cl.id) n.clusterId = ''; });
+        state.story.edges = state.story.edges.filter((e) => e.sourceId !== cl.id && e.targetId !== cl.id);
+        state.selectedClusterId = null;
+        state.activeDrawer = 'none';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      return;
+    }
+
+    if (state.selectedEdgeId) {
+      const edge = state.story.edges.find((e) => e.id === state.selectedEdgeId);
+      if (!edge) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
+      host.innerHTML = `
+        <div class="inline-drawer drawer-right">
+          <div class="drawer-header">
+            <span>Inspect Edge</span>
+            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+          </div>
+          <div class="drawer-body">
+            <div class="field">
+              <label>Relationship Label</label>
+              <input id="edge-label" type="text" placeholder="e.g. inspires, foreshadows, contradicts" value="${escapeHtml(edge.label || '')}"/>
+            </div>
+            <div class="field">
+              <label>Line Style</label>
+              <div class="row">
+                <button class="btn-secondary ${(edge.style || 'solid') === 'solid' ? 'active' : ''}" id="edge-style-solid" style="flex:1">Solid Link</button>
+                <button class="btn-secondary ${edge.style === 'arc' ? 'active' : ''}" id="edge-style-arc" style="flex:1">${icons.arc(14)} Arc (Callback)</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Direction</label>
+              <div class="row">
+                <button class="btn-secondary ${edge.direction === 'directed' ? 'active' : ''}" id="edge-dir-one" style="flex:1">${icons.arrowRight(14)} Directed</button>
+                <button class="btn-secondary ${edge.direction === 'bidirectional' ? 'active' : ''}" id="edge-dir-both" style="flex:1">${icons.arrowBoth(14)} Both</button>
+              </div>
+            </div>
+            <button class="btn-danger" id="edge-delete">${icons.trash(14)}<span>Delete Edge</span></button>
+          </div>
+        </div>
+      `;
+      document.getElementById('drawer-close')?.addEventListener('click', () => { state.activeDrawer = 'none'; renderDrawer(); });
+      document.getElementById('edge-label')?.addEventListener('input', (e) => {
+        edge.label = (e.target as HTMLInputElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('edge-style-solid')?.addEventListener('click', () => {
+        pushUndo();
+        edge.style = 'solid';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('edge-style-arc')?.addEventListener('click', () => {
+        pushUndo();
+        edge.style = 'arc';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('edge-dir-one')?.addEventListener('click', () => {
+        pushUndo();
+        edge.direction = 'directed';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('edge-dir-both')?.addEventListener('click', () => {
+        pushUndo();
+        edge.direction = 'bidirectional';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('edge-delete')?.addEventListener('click', () => {
+        pushUndo();
+        state.deletedEdgeIds.add(edge.id);
+        state.story.edges = state.story.edges.filter((e) => e.id !== edge.id);
+        state.selectedEdgeId = null;
+        state.activeDrawer = 'none';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      return;
+    }
+
+    if (state.selectedTimelineId) {
+      const tl = state.story.timelines.find((t) => t.id === state.selectedTimelineId);
+      if (!tl) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
+      const isMain = tl.id === 'main';
+      const defaults = defaultCoverMeta(state.materialiseFormat, isMain);
+      const coverRole = tl.heroRole?.trim() || defaults.role;
+      const coverAspect = tl.heroAspect?.trim() || defaults.aspect;
+      const coverAspects = ['16:9', '2:3', '3:4', '1:1', '4:3'];
+      if (tl.heroRelPath) void loadPreviewForRelPath(tl.heroRelPath, tl.heroMimeType);
+      const heroPreview = tl.heroRelPath ? getPreviewCache(`${state.story.folderPath}:${tl.heroRelPath}`) : undefined;
+
+      host.innerHTML = `
+        <div class="inline-drawer drawer-right">
+          <div class="drawer-header">
+            <span>${isMain ? 'Sacred Timeline' : 'Timeline Branch'}</span>
+            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+          </div>
+          <div class="drawer-body">
+            <div class="field">
+              <label>Title</label>
+              <input id="tl-title" type="text" value="${escapeHtml(tl.title)}"/>
+            </div>
+            <div class="field">
+              <label>Narrative Arc (Broad Strokes)</label>
+              <textarea id="tl-narrative" rows="4" placeholder="${isMain ? 'Outline the overarching narrative, thesis, or broad strokes that tie every beat together…' : 'Describe how this branch or subplot weaves into the main story…'}">${escapeHtml(tl.narrative || '')}</textarea>
+            </div>
+            ${isMain ? `
+              <div class="field">
+                <label>Timeline Length (${Math.round(spineWidth(state.story))} px)</label>
+                <div class="row">
+                  <button class="btn-secondary" id="tl-shorten" title="Shorten timeline by 360px">- Shorten</button>
+                  <input id="tl-length" type="range" min="600" max="4800" step="60" value="${Math.round(spineWidth(state.story))}" style="flex:1"/>
+                  <button class="btn-secondary" id="tl-extend" title="Extend timeline by 360px">+ Extend</button>
+                </div>
+              </div>
+            ` : ''}
+            <div class="section-divider"></div>
+            <div class="field">
+              <label>Cover / Key Visual: ${escapeHtml(coverRole)} (${escapeHtml(coverAspect)})</label>
+              ${heroPreview ? `<img class="preview-img" src="${heroPreview}" alt="${escapeHtml(tl.title)} ${escapeHtml(coverRole)}"/>` : ''}
+              <div class="skill-chip-list">
+                ${coverAspects.map((ar) => `<button class="skill-chip ${coverAspect === ar ? 'active' : ''}" data-cover-aspect="${ar}">${ar}</button>`).join('')}
+              </div>
+              <textarea id="tl-hero-prompt" rows="2" placeholder="Optional Nano Banana 3 visual prompt for the ${escapeHtml(coverRole.toLowerCase())}…">${escapeHtml(tl.heroPrompt || '')}</textarea>
+              <div class="row">
+                <button class="btn-primary" id="tl-hero-generate" style="flex:1">${icons.illustrate(14)}<span>${tl.heroRelPath ? 'Regenerate Image' : 'Generate Image'}</span></button>
+                <button class="btn-secondary" id="tl-hero-attach" title="Attach an existing local image">${icons.image(14)}<span>Attach</span></button>
+                ${tl.heroRelPath ? `<button class="btn-danger" id="tl-hero-clear" title="Remove cover image" style="padding:6px 8px">${icons.trash(13)}</button>` : ''}
+              </div>
+              ${tl.heroRelPath ? `<div style="font-size:11px;color:var(--ui-text-muted);word-break:break-all">Asset: ${escapeHtml(tl.heroRelPath)}</div>` : ''}
+            </div>
+            ${!isMain ? `
+              <div class="section-divider"></div>
+              <div class="field">
+                <label>Fork Point (${Math.round(tl.forkT)}%)</label>
+                <input id="tl-fork" type="range" min="5" max="88" value="${Math.round(tl.forkT)}"/>
+              </div>
+              <div class="field">
+                <label>Merge Back Point (optional, 0 = stays open)</label>
+                <input id="tl-merge" type="range" min="0" max="98" value="${tl.mergeT != null ? Math.round(tl.mergeT) : 0}"/>
+              </div>
+              <div class="field">
+                <label>Branch Vertical Position (${Math.round(tl.offsetY)}px)</label>
+                <input id="tl-offset" type="range" min="-360" max="360" step="15" value="${Math.round(tl.offsetY)}"/>
+              </div>
+              <button class="btn-danger" id="tl-delete">${icons.trash(14)}<span>Delete Branch</span></button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+      document.getElementById('drawer-close')?.addEventListener('click', () => { state.activeDrawer = 'none'; renderDrawer(); });
+      document.getElementById('tl-title')?.addEventListener('input', (e) => {
+        tl.title = (e.target as HTMLInputElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-narrative')?.addEventListener('input', (e) => {
+        tl.narrative = (e.target as HTMLTextAreaElement).value;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-extend')?.addEventListener('click', () => {
+        pushUndo();
+        resizeStorySpine(state.story, spineWidth(state.story) + 360);
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('tl-shorten')?.addEventListener('click', () => {
+        pushUndo();
+        resizeStorySpine(state.story, spineWidth(state.story) - 360);
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('tl-length')?.addEventListener('input', (e) => {
+        resizeStorySpine(state.story, Number((e.target as HTMLInputElement).value));
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      host.querySelectorAll('[data-cover-aspect]').forEach((el) => {
+        el.addEventListener('click', () => {
+          tl.heroAspect = (el as HTMLElement).dataset.coverAspect || '16:9';
+          tl.heroRole = tl.heroRole || defaults.role;
+          uiHooks.persistStory(true);
+          renderDrawer();
+        });
+      });
+      document.getElementById('tl-hero-prompt')?.addEventListener('input', (e) => {
+        tl.heroPrompt = (e.target as HTMLTextAreaElement).value;
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-hero-generate')?.addEventListener('click', () => void triggerHeroForTimeline(tl));
+      document.getElementById('tl-hero-attach')?.addEventListener('click', () => void uiHooks.openDirectoryPicker('hero', state.workspaceDir, 'image', tl.id));
+      document.getElementById('tl-hero-clear')?.addEventListener('click', () => {
+        pushUndo();
+        tl.heroRelPath = '';
+        tl.heroAbsPath = '';
+        tl.heroMimeType = '';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+      document.getElementById('tl-fork')?.addEventListener('input', (e) => {
+        tl.forkT = Number((e.target as HTMLInputElement).value);
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-merge')?.addEventListener('input', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        tl.mergeT = v > tl.forkT + 8 ? v : null;
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-offset')?.addEventListener('input', (e) => {
+        tl.offsetY = Number((e.target as HTMLInputElement).value);
+        uiHooks.renderCanvasOnly();
+        uiHooks.persistStory();
+      });
+      document.getElementById('tl-delete')?.addEventListener('click', () => {
+        pushUndo();
+        state.deletedTimelineIds.add(tl.id);
+        state.story.timelines = state.story.timelines.filter((t) => t.id !== tl.id);
+        state.story.nodes.forEach((n) => { if (n.timelineId === tl.id) n.timelineId = ''; });
+        state.selectedTimelineId = null;
+        state.activeDrawer = 'none';
+        uiHooks.persistStory(true);
+        uiHooks.renderAll();
+      });
+    }
+  }
+}

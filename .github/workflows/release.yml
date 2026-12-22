@@ -61,16 +61,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
-      - name: Test Node launcher trampoline
-        run: node --test bin/launch.test.mjs
-
-      - name: Type-check, build, and smoke-test UI bundle
+      - name: Type-check and build UI bundle
         working-directory: ui
         run: |
           npm ci
-          npx tsc --noEmit
-          npm run build
-          npm run smoke
+          npm test
 
       - name: Setup Go
         uses: actions/setup-go@v5

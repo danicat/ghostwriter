@@ -142,7 +142,6 @@ function kindAccent(kind: string): { bg: string; badge: string } {
     case 'url': return { bg: '#86EFAC', badge: 'URL' };
     case 'file': return { bg: '#FEF08A', badge: 'File' };
     case 'research': return { bg: '#FEF08A', badge: 'Research' };
-    case 'illustration': return { bg: '#FDA4AF', badge: 'Diagram' };
     case 'task': return { bg: '#DDD6FE', badge: 'Task' };
     default: return { bg: '#FFFBF5', badge: 'Note' };
   }
@@ -559,7 +558,7 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
         : isTaskDone
           ? `<rect x="${NODE_W - 50}" y="42" width="44" height="14" rx="7" fill="#86EFAC" stroke="#4A355E" stroke-width="1"/>
              <text x="${NODE_W - 28}" y="52" text-anchor="middle" font-size="8.5" font-weight="700" fill="#4A355E">Done</text>`
-          : (n.kind === 'illustration' && n.assetRelPath)
+          : (n.kind === 'image' && n.assetRelPath && n.tags?.includes('nano-banana-3'))
             ? `<rect x="${NODE_W - 52}" y="42" width="46" height="14" rx="7" fill="#86EFAC" stroke="#4A355E" stroke-width="1"/>
                <text x="${NODE_W - 29}" y="52" text-anchor="middle" font-size="8.5" font-weight="700" fill="#4A355E">Ready</text>`
             : (n.kind === 'note' && n.citation && n.copyeditOnly)

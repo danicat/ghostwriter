@@ -492,6 +492,22 @@ func TestScratchStoryDirNeverLeaksWorkspaceAndNormalizesNodes(t *testing.T) {
 			rsc["workspaceBound"], rsc["isScratch"], rsc["workspaceDir"], rsc["workspaceInfo"])
 	}
 
+	// 2b. Attempting to bind workspace=<scratchSessionDir> directly MUST be mechanically rejected.
+	scratchParent := filepath.Dir(scratchStoryDir)
+	badBindRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_ghostwriter",
+		Arguments: map[string]any{
+			"workspace":  scratchParent,
+			"bind_token": "gw_bind_token_scratch_reject_012345",
+		},
+	})
+	if err != nil {
+		t.Fatalf("open_ghostwriter(scratch workspace) protocol error = %v", err)
+	}
+	if !badBindRes.IsError {
+		t.Fatalf("open_ghostwriter(workspace=%q) succeeded, want mechanical scratch rejection error", scratchParent)
+	}
+
 	// 3. Add a floating URL node with bare hostname -> normalized to https:// and omits timelineT
 	urlRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "add_story_node",
@@ -518,12 +534,12 @@ func TestScratchStoryDirNeverLeaksWorkspaceAndNormalizesNodes(t *testing.T) {
 		Name: "add_story_node",
 		Arguments: map[string]any{
 			"story_dir": scratchStoryDir,
-			"kind":      "illustration",
+			"kind":      "image",
 			"title":     "Diagram",
 		},
 	})
 	if err != nil || n2Res.IsError {
-		t.Fatalf("add_story_node(illustration) failed: err=%v res=%#v", err, n2Res)
+		t.Fatalf("add_story_node(image) failed: err=%v res=%#v", err, n2Res)
 	}
 	n2 := n2Res.StructuredContent.(map[string]any)["node"].(map[string]any)
 	if n2["x"] == urlNode["x"] && n2["y"] == urlNode["y"] {

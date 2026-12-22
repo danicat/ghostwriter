@@ -721,13 +721,14 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		})
 	}
 
-	skills := req.Skills
-	if len(skills) == 0 {
-		skills = st.Skills
+	bindings := req.SkillBindings
+	if bindings.IsEmpty() {
+		bindings = st.SkillBindings
 	}
+	allSkillNames := bindings.AllNames()
 
 	var resolvedSkills []SkillInfo
-	if len(skills) > 0 {
+	if len(allSkillNames) > 0 {
 		wsDir := req.WorkspaceDir
 		if wsDir == "" {
 			wsDir = filepath.Dir(storyDir)
@@ -737,7 +738,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		for _, sk := range discovered {
 			byName[strings.ToLower(sk.Name)] = sk
 		}
-		for _, name := range skills {
+		for _, name := range allSkillNames {
 			clean := strings.TrimSpace(name)
 			if clean == "" {
 				continue
@@ -755,7 +756,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		StorySlug:        st.Slug,
 		StoryDir:         storyDir,
 		StoryDescription: st.Description,
-		Skills:           skills,
+		SkillBindings:    bindings,
 		ResolvedSkills:   resolvedSkills,
 		TargetFormat:     format,
 		CustomFormat:     strings.TrimSpace(req.CustomFormat),

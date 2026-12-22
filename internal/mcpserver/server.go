@@ -93,12 +93,17 @@ func New(st *story.Store, rec *recorder.Manager) *Server {
 		rec:      rec,
 		scratch:  scratchStore,
 		settings: settingsStore,
-		binds:    bind.NewStore[pendingBind](bind.Options{}),
+		binds: bind.NewStoreWithValidator[pendingBind](
+			bind.Options{},
+			bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(p pendingBind) string {
+				return p.workspace
+			}),
+		),
 	}
 
 	s.mcpServer = mcp.NewServer(&mcp.Implementation{
 		Name:    "ghostwriter",
-		Version: "0.2.3",
+		Version: "0.3.0",
 	}, nil)
 
 	s.registerResource()
@@ -140,17 +145,21 @@ func (s *Server) registerResource() {
 }
 
 func (s *Server) resolveWorkspaceForCall(explicitWorkspace, explicitStoryDir string) story.WorkspaceInfo {
+	scratchBase := ""
+	if s.scratch != nil {
+		scratchBase = s.scratch.BaseDir()
+	}
 	if strings.TrimSpace(explicitWorkspace) != "" {
 		canonWS := story.CanonicalPath(explicitWorkspace)
-		if s.scratch != nil && story.IsWithinDir(canonWS, s.scratch.BaseDir()) {
+		if scratchBase != "" && mcpui.ValidateWorkspaceBinding(canonWS, scratchBase) != nil {
 			return story.WorkspaceInfo{Label: "Unbound scratchpad"}
 		}
 		return story.ResolveWorkspace(explicitWorkspace)
 	}
 	if strings.TrimSpace(explicitStoryDir) != "" {
 		canonStory := story.CanonicalPath(explicitStoryDir)
-		// Never treat an internal ${PLUGIN_DATA}/scratch/<session-id> directory as a bound workspace!
-		if s.scratch != nil && story.IsWithinDir(canonStory, s.scratch.BaseDir()) {
+		// Mechanically refuse to treat an internal ${PLUGIN_DATA}/scratch/<session-id> directory as a bound workspace.
+		if scratchBase != "" && mcpui.ValidateWorkspaceBinding(canonStory, scratchBase) != nil {
 			return story.WorkspaceInfo{Label: "Unbound scratchpad"}
 		}
 		return story.ResolveWorkspace(filepath.Dir(canonStory))
@@ -387,6 +396,16 @@ func (s *Server) registerModelTools() {
 		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
+		// Mechanical scratch-path guard: if workspace or story_dir targets ${PLUGIN_DATA}/scratch/<session-id>,
+		// reject any bind_token attempt and keep unbound scratch mode.
+		if s.scratch != nil && strings.TrimSpace(in.Workspace) != "" {
+			if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(in.Workspace), s.scratch.BaseDir()); err != nil {
+				if tok != "" {
+					_ = bind.FailBind(s.binds, tok, err.Error())
+				}
+				return nil, nil, err
+			}
+		}
 		ws := s.resolveWorkspaceForCall(in.Workspace, in.StoryDir)
 		if strings.TrimSpace(in.StoryDir) == "" && ws.RootDir == "" {
 			// Preserve an already-bound workspace when the side pane is closed and reopened
@@ -478,16 +497,15 @@ func (s *Server) registerModelTools() {
 
 	// 3. update_story_meta
 	type updateMetaInput struct {
-		StoryDir    string   `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
-		Title       *string  `json:"title,omitempty" jsonschema:"New display title for the story."`
-		Description *string  `json:"description,omitempty" jsonschema:"New story description."`
-		Skills      []string `json:"skills,omitempty" jsonschema:"Replace the story's active skill list (e.g. ['plain-english', 'my-voice'])."`
-		AddSkills   []string `json:"add_skills,omitempty" jsonschema:"Append skill names to the story's active skills."`
+		StoryDir      string               `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
+		Title         *string              `json:"title,omitempty" jsonschema:"New display title for the story."`
+		Description   *string              `json:"description,omitempty" jsonschema:"New story description."`
+		SkillBindings *story.SkillBindings `json:"skill_bindings,omitempty" jsonschema:"Scoped skill bindings (preActivate, byCardType, review) activated during Materialise."`
 	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "update_story_meta",
 		Title:       "Update Story Metadata",
-		Description: "Rename the active story, update its description, or update the skills activated on Research and Materialise.",
+		Description: "Rename the active story, update its description, or update its scoped skill bindings (preActivate, byCardType, review).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateMetaInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
@@ -501,24 +519,21 @@ func (s *Server) registerModelTools() {
 		if in.Description != nil {
 			st.Description = strings.TrimSpace(*in.Description)
 		}
-		if in.Skills != nil {
-			st.Skills = dedupeStrings(in.Skills)
-		}
-		if len(in.AddSkills) > 0 {
-			st.Skills = dedupeStrings(append(st.Skills, in.AddSkills...))
+		if in.SkillBindings != nil {
+			st.SkillBindings = *in.SkillBindings
 		}
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
 		}
 		s.rememberActive(st.FolderPath, ws)
-		msg := fmt.Sprintf("Updated story %q (%s, rev %d, skills: %v).", st.Title, st.FolderPath, st.Revision, st.Skills)
+		msg := fmt.Sprintf("Updated story %q (%s, rev %d, skills: %v).", st.Title, st.FolderPath, st.Revision, st.SkillBindings.AllNames())
 		return mcpui.StructuredResult[any](msg, map[string]any{"story": st})
 	})
 
 	// 4. add_story_node
 	type addNodeInput struct {
 		StoryDir   string   `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
-		Kind       string   `json:"kind" jsonschema:"Node kind: note, url, file, image, voice, video, research, illustration, or task."`
+		Kind       string   `json:"kind" jsonschema:"Node kind: note, url, file, image, voice, video, research, or task."`
 		Title      string   `json:"title" jsonschema:"Short display title for the node."`
 		Body       string   `json:"body,omitempty" jsonschema:"Written note content, research query, or caption/context for the asset."`
 		URL        string   `json:"url,omitempty" jsonschema:"Web URL when kind is url, image, or video."`
@@ -1834,17 +1849,17 @@ func (s *Server) registerAppTools() {
 
 	// app_materialise
 	type matInput struct {
-		Story        story.Story `json:"story"`
-		BaseRevision int         `json:"baseRevision,omitempty"`
-		TargetFormat string      `json:"targetFormat"`
-		CustomFormat string      `json:"customFormat,omitempty"`
-		Instructions string      `json:"instructions,omitempty"`
-		OutputPath   string      `json:"outputPath,omitempty"`
-		Skills       []string    `json:"skills,omitempty"`
+		Story         story.Story          `json:"story"`
+		BaseRevision  int                  `json:"baseRevision,omitempty"`
+		TargetFormat  string               `json:"targetFormat"`
+		CustomFormat  string               `json:"customFormat,omitempty"`
+		Instructions  string               `json:"instructions,omitempty"`
+		OutputPath    string               `json:"outputPath,omitempty"`
+		SkillBindings *story.SkillBindings `json:"skillBindings,omitempty"`
 	}
 	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_materialise",
-		Description: "Save the story graph and write materialise.json for handoff to the main Antigravity agent.",
+		Description: "Save the story graph and write materialise.json for handoff to the Host AI agent.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in matInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
@@ -1854,8 +1869,8 @@ func (s *Server) registerAppTools() {
 				story.MergeRemoteAdditions(&st, disk, nil, nil, nil, nil)
 			}
 		}
-		if len(in.Skills) > 0 {
-			st.Skills = in.Skills
+		if in.SkillBindings != nil {
+			st.SkillBindings = *in.SkillBindings
 		}
 		if err := s.store.SaveStory(&st); err != nil {
 			return nil, nil, err
@@ -1865,12 +1880,12 @@ func (s *Server) registerAppTools() {
 			wsDir = filepath.Dir(story.CanonicalPath(st.FolderPath))
 		}
 		manifest, manifestPath, err := s.store.WriteMaterialiseManifest(&st, story.MaterialiseRequest{
-			TargetFormat: in.TargetFormat,
-			CustomFormat: in.CustomFormat,
-			Instructions: in.Instructions,
-			OutputPath:   in.OutputPath,
-			Skills:       st.Skills,
-			WorkspaceDir: wsDir,
+			TargetFormat:  in.TargetFormat,
+			CustomFormat:  in.CustomFormat,
+			Instructions:  in.Instructions,
+			OutputPath:    in.OutputPath,
+			SkillBindings: st.SkillBindings,
+			WorkspaceDir:  wsDir,
 		})
 		if err != nil {
 			return nil, nil, err

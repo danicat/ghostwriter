@@ -23,6 +23,7 @@ const htmlPath = path.resolve(__dirname, '../internal/mcpserver/app.html');
 
 test('Ghostwriter UI bundle passes mcp-app-kit smoke checks', async () => {
   const screenshotsDir = process.env.SCREENSHOTS_DIR || undefined;
+  const videoDir = process.env.VIDEO_DIR || undefined;
   const requireBrowser = process.env.REQUIRE_BROWSER === '1';
 
   const report = await runSmokeChecks(htmlPath, {
@@ -33,6 +34,7 @@ test('Ghostwriter UI bundle passes mcp-app-kit smoke checks', async () => {
     viewportWidths: [380, 720],
     themes: ['light', 'dark'],
     screenshotsDir,
+    videoDir,
     screenshotPrefix: 'ghostwriter',
     interactions: [
       {
@@ -42,17 +44,29 @@ test('Ghostwriter UI bundle passes mcp-app-kit smoke checks', async () => {
         expectHidden: '#workspace-prompt',
       },
       {
-        name: 'Open Shadow-DOM Two-Tier Settings dialog',
-        click: '#btn-settings',
+        name: 'Open unified Add Image FormModal (Import File/URL + Generate with Host AI)',
+        click: '#btn-image',
         expectVisible: 'dialog[open]',
-        expectText: 'Ghostwriter Settings',
+        expectText: 'Add Image',
       },
     ],
     captureStates: screenshotsDir
       ? [
           {
-            name: 'note-capture',
-            click: '#btn-note',
+            name: 'image-modal',
+            click: '#btn-image',
+            themes: ['light', 'dark'],
+            viewport: { width: 420, height: 780 },
+          },
+          {
+            name: 'skills-modal',
+            click: '#btn-skills',
+            themes: ['light', 'dark'],
+            viewport: { width: 420, height: 780 },
+          },
+          {
+            name: 'research-modal',
+            click: '#btn-research',
             themes: ['light', 'dark'],
             viewport: { width: 420, height: 780 },
           },
