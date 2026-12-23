@@ -120,4 +120,56 @@ func TestResolveWorkspaceAndWorktree(t *testing.T) {
 	if len(unselected) != 0 {
 		t.Fatalf("expected 0 stories when no workspace is selected (no cross-workspace leak), got %+v", unselected)
 	}
+
+	// 5. Primary & worktree labels include branch info; non-existent or file paths return unassigned.
+	if mainWS.Label != "my-app (main)" {
+		t.Fatalf("mainWS.Label = %q, want %q", mainWS.Label, "my-app (main)")
+	}
+	if wtWS.Label != "my-app-wt (worktree: feat/demo)" {
+		t.Fatalf("wtWS.Label = %q, want %q", wtWS.Label, "my-app-wt (worktree: feat/demo)")
+	}
+	if missingWS := ResolveWorkspace(filepath.Join(tmp, "does-not-exist")); missingWS.ScopeKey != "" {
+		t.Fatalf("expected unassigned workspace for missing dir, got %+v", missingWS)
+	}
+	if fileWS := ResolveWorkspace(filepath.Join(mainRepo, "README.md")); fileWS.ScopeKey != "" {
+		t.Fatalf("expected unassigned workspace for regular file, got %+v", fileWS)
+	}
+}
+
+func TestCanonicalPathAndIsWithinDir(t *testing.T) {
+	tmp := t.TempDir()
+	base := filepath.Join(tmp, "app")
+	nested := filepath.Join(base, "sub", "story.ghostwriter")
+	sibling := filepath.Join(tmp, "app2")
+	for _, d := range []string{nested, sibling} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	if got := CanonicalPath("   "); got != "" {
+		t.Fatalf("CanonicalPath(whitespace) = %q, want empty", got)
+	}
+	// file:// URI unwrapping
+	fileURI := "file://" + filepath.ToSlash(base)
+	if got := CanonicalPath(fileURI); got != CanonicalPath(base) {
+		t.Fatalf("CanonicalPath(%q) = %q, want %q", fileURI, got, CanonicalPath(base))
+	}
+
+	// IsWithinDir containment checks (including sibling prefix attack /tmp/app2 vs /tmp/app)
+	if IsWithinDir("", base) || IsWithinDir(base, "") {
+		t.Fatalf("IsWithinDir with empty path must be false")
+	}
+	if !IsWithinDir(base, base) {
+		t.Fatalf("IsWithinDir(base, base) = false, want true")
+	}
+	if !IsWithinDir(nested, base) {
+		t.Fatalf("IsWithinDir(nested, base) = false, want true")
+	}
+	if IsWithinDir(sibling, base) {
+		t.Fatalf("IsWithinDir(sibling prefix %q, %q) = true, want false", sibling, base)
+	}
+	if IsWithinDir(tmp, base) {
+		t.Fatalf("IsWithinDir(parent, child) = true, want false")
+	}
 }

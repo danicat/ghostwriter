@@ -331,3 +331,245 @@ func TestStorePathContainmentBlocksUnsafePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillBindingsAndNormalizeURL(t *testing.T) {
+	if !(SkillBindings{}).IsEmpty() {
+		t.Fatalf("zero SkillBindings must be empty")
+	}
+	if !(SkillBindings{ByCardType: map[NodeKind][]string{KindNote: {}}}).IsEmpty() {
+		t.Fatalf("SkillBindings with only empty card slice must be empty")
+	}
+	if (SkillBindings{PreActivate: []string{"plain-english"}}).IsEmpty() {
+		t.Fatalf("SkillBindings with PreActivate must not be empty")
+	}
+	if (SkillBindings{Review: []string{"readability"}}).IsEmpty() {
+		t.Fatalf("SkillBindings with Review must not be empty")
+	}
+	if (SkillBindings{ByCardType: map[NodeKind][]string{KindImage: {"cat-verse-design"}}}).IsEmpty() {
+		t.Fatalf("SkillBindings with ByCardType must not be empty")
+	}
+
+	b := SkillBindings{
+		PreActivate: []string{"  plain-english ", "", "my-voice"},
+		ByCardType: map[NodeKind][]string{
+			KindNote:     {"Plain-English", "editor"},
+			KindResearch: {"mcp-app-design"},
+		},
+		Review: []string{"readability", "MY-VOICE"},
+	}
+	got := b.AllNames()
+	want := []string{"plain-english", "my-voice", "editor", "mcp-app-design", "readability"}
+	if len(got) != len(want) {
+		t.Fatalf("AllNames() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("AllNames()[%d] = %q, want %q (full=%v)", i, got[i], want[i], got)
+		}
+	}
+
+	urlCases := []struct {
+		in   string
+		want string
+	}{
+		{"   ", ""},
+		{"danicat.dev", "https://danicat.dev"},
+		{"https://danicat.dev/blog", "https://danicat.dev/blog"},
+		{"http://localhost:8080", "http://localhost:8080"},
+		{"mailto:hi@danicat.dev", "mailto:hi@danicat.dev"},
+		{"tel:+123456789", "tel:+123456789"},
+	}
+	for _, tc := range urlCases {
+		if got := NormalizeURL(tc.in); got != tc.want {
+			t.Fatalf("NormalizeURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMergeRemoteAdditionsRespectsTombstonesAndDanglingEdges(t *testing.T) {
+	if got := MergeRemoteAdditions(nil, &Story{}, nil, nil, nil, nil); got != nil {
+		t.Fatalf("MergeRemoteAdditions(nil incoming) = %v, want nil", got)
+	}
+	onlyIn := &Story{ID: "s1", Revision: 3}
+	if got := MergeRemoteAdditions(onlyIn, nil, nil, nil, nil, nil); got != onlyIn {
+		t.Fatalf("MergeRemoteAdditions(nil disk) did not return incoming")
+	}
+
+	disk := &Story{
+		Revision: 7,
+		Timelines: []Timeline{
+			{ID: "main", Title: "Sacred"},
+			{ID: "tl-keep", Title: "Remote Branch"},
+			{ID: "tl-del", Title: "Deleted Branch"},
+		},
+		Clusters: []Cluster{
+			{ID: "cl-keep", Title: "Remote Cluster"},
+			{ID: "cl-del", Title: "Deleted Cluster"},
+		},
+		Nodes: []Node{
+			{ID: "n1", Kind: KindNote, Title: "Shared"},
+			{ID: "n-keep", Kind: KindNote, Title: "Remote Node"},
+			{ID: "n-del", Kind: KindNote, Title: "Deleted Node"},
+		},
+		Edges: []Edge{
+			{ID: "e-keep", SourceID: "n1", TargetID: "n-keep", Direction: EdgeDirected},
+			{ID: "e-del", SourceID: "n1", TargetID: "n-keep", Direction: EdgeDirected},
+			{ID: "e-dangling", SourceID: "n1", TargetID: "n-del", Direction: EdgeDirected},
+			{ID: "e-cl-ok", SourceID: "cl-keep", TargetID: "n1", Direction: EdgeDirected},
+			{ID: "e-cl-dangling", SourceID: "cl-del", TargetID: "n1", Direction: EdgeDirected},
+		},
+	}
+	incoming := &Story{
+		Revision:  4,
+		Timelines: []Timeline{{ID: "main", Title: "Sacred"}},
+		Nodes:     []Node{{ID: "n1", Kind: KindNote, Title: "Edited Locally"}},
+	}
+
+	merged := MergeRemoteAdditions(incoming, disk, []string{"n-del"}, []string{"e-del"}, []string{"tl-del"}, []string{"cl-del"})
+	if merged.Revision != 7 {
+		t.Fatalf("merged.Revision = %d, want 7", merged.Revision)
+	}
+	if len(merged.Nodes) != 2 {
+		t.Fatalf("merged.Nodes = %+v, want [n1, n-keep] (no n-del resurrection)", merged.Nodes)
+	}
+	if len(merged.Timelines) != 2 {
+		t.Fatalf("merged.Timelines = %+v, want [main, tl-keep]", merged.Timelines)
+	}
+	if len(merged.Clusters) != 1 || merged.Clusters[0].ID != "cl-keep" {
+		t.Fatalf("merged.Clusters = %+v, want [cl-keep]", merged.Clusters)
+	}
+	if len(merged.Edges) != 2 {
+		t.Fatalf("merged.Edges = %+v, want [e-keep, e-cl-ok] (no deleted or dangling edges)", merged.Edges)
+	}
+
+	// Higher incoming revision is preserved when disk revision is older.
+	newer := MergeRemoteAdditions(&Story{Revision: 10}, &Story{Revision: 3}, nil, nil, nil, nil)
+	if newer.Revision != 10 {
+		t.Fatalf("newer.Revision = %d, want 10", newer.Revision)
+	}
+}
+
+func TestAssetImportPreviewBrowseAndSaveStoryAs(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	wsDir := filepath.Join(fakeHome, "ws")
+	outside := filepath.Join(tmp, "outside")
+	for _, d := range []string{fakeHome, wsDir, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	stStore, err := NewStore(filepath.Join(tmp, "data"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	st, err := stStore.CreateStory(wsDir, "Asset Story", "")
+	if err != nil {
+		t.Fatalf("CreateStory: %v", err)
+	}
+
+	// 1. ImportFileAsset: valid file, directory rejection, sensitive path block.
+	srcAudio := filepath.Join(wsDir, "voice.m4a")
+	if err := os.WriteFile(srcAudio, []byte("fake-audio-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, abs, mimeType, size, kind, err := stStore.ImportFileAsset(st.FolderPath, srcAudio)
+	if err != nil {
+		t.Fatalf("ImportFileAsset: %v", err)
+	}
+	if kind != KindVoice || size != int64(len("fake-audio-bytes")) || mimeType == "" {
+		t.Fatalf("unexpected imported audio metadata: kind=%s mime=%s size=%d", kind, mimeType, size)
+	}
+	if _, err := os.Stat(abs); err != nil {
+		t.Fatalf("copied asset missing: %v", err)
+	}
+	if _, _, _, _, _, err := stStore.ImportFileAsset(st.FolderPath, wsDir); err == nil {
+		t.Fatalf("expected ImportFileAsset on directory to fail")
+	}
+	if _, _, _, _, _, err := stStore.ImportFileAsset(st.FolderPath, "/etc/passwd"); err == nil {
+		t.Fatalf("expected ImportFileAsset on /etc/passwd to fail")
+	}
+
+	// 2. WriteBase64File data: prefix stripping, invalid base64 rejection, traversal block.
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("pngdata"))
+	if _, sz, err := WriteBase64File(st.FolderPath, "assets/shot.png", dataURI); err != nil || sz != 7 {
+		t.Fatalf("WriteBase64File(data URI) = (%d, %v), want (7, nil)", sz, err)
+	}
+	if _, _, err := WriteBase64File(st.FolderPath, "assets/bad.png", "%%%not-base64%%%"); err == nil {
+		t.Fatalf("expected invalid base64 to fail")
+	}
+	if _, _, err := WriteBase64File(st.FolderPath, "../escape.png", dataURI); err == nil {
+		t.Fatalf("expected traversal in WriteBase64File to fail")
+	}
+
+	// 3. ReadAssetDataURI: valid read, maxBytes limit enforcement, path escape block.
+	gotURI, err := stStore.ReadAssetDataURI(st.FolderPath, rel, "", 1024)
+	if err != nil || !strings.HasPrefix(gotURI, "data:") {
+		t.Fatalf("ReadAssetDataURI = (%q, %v), want data: URI", gotURI, err)
+	}
+	if _, err := stStore.ReadAssetDataURI(st.FolderPath, rel, "", 4); err == nil {
+		t.Fatalf("expected ReadAssetDataURI exceeding maxBytes to fail")
+	}
+	if _, err := stStore.ReadAssetDataURI(st.FolderPath, "../story.json", "", 1024); err == nil {
+		t.Fatalf("expected ReadAssetDataURI path escape to fail")
+	}
+
+	// 4. BrowseDirectoryInMode: hides dotfiles, marks *.ghostwriter as IsStory, sorts dirs before files, confines to workspace.
+	if err := os.WriteFile(filepath.Join(wsDir, ".secret"), []byte("hidden"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, entries, err := stStore.BrowseDirectoryInMode("", wsDir)
+	if err != nil {
+		t.Fatalf("BrowseDirectoryInMode(bound): %v", err)
+	}
+	var sawStory, sawFile bool
+	for i, e := range entries {
+		if strings.HasPrefix(e.Name, ".") {
+			t.Fatalf("dotfile %q leaked in BrowseDirectoryInMode", e.Name)
+		}
+		if e.Name == "asset-story.ghostwriter" && e.IsStory {
+			sawStory = true
+		}
+		if !e.IsDir {
+			sawFile = true
+		} else if sawFile {
+			t.Fatalf("directory %q appeared after file at index %d (unsorted)", e.Name, i)
+		}
+	}
+	if !sawStory {
+		t.Fatalf("expected asset-story.ghostwriter with IsStory=true in %+v", entries)
+	}
+	if _, _, err := stStore.BrowseDirectoryInMode(outside, wsDir); err == nil {
+		t.Fatalf("expected BrowseDirectoryInMode outside workspace to be blocked")
+	}
+
+	// 5. SaveStoryAs: copies story + assets, rejects nil story and outside-mode writes.
+	if _, err := stStore.SaveStoryAs(nil, wsDir, wsDir); err == nil {
+		t.Fatalf("expected SaveStoryAs(nil) to fail")
+	}
+	if _, err := stStore.SaveStoryAs(st, outside, wsDir); err == nil {
+		t.Fatalf("expected SaveStoryAs outside workspace to fail")
+	}
+	copyParent := filepath.Join(wsDir, "copies")
+	copied, err := stStore.SaveStoryAs(st, copyParent, wsDir)
+	if err != nil {
+		t.Fatalf("SaveStoryAs: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(copied.FolderPath, rel)); err != nil {
+		t.Fatalf("expected copied bundle to include asset %q: %v", rel, err)
+	}
+
+	// 6. InferKindFromMime covers image, video, audio->voice, and fallback->file.
+	if InferKindFromMime("image/png", "a.png") != KindImage ||
+		InferKindFromMime("video/mp4", "a.mp4") != KindVideo ||
+		InferKindFromMime("audio/mp4", "a.m4a") != KindVoice ||
+		InferKindFromMime("application/pdf", "a.pdf") != KindFile {
+		t.Fatalf("InferKindFromMime returned unexpected kinds")
+	}
+}

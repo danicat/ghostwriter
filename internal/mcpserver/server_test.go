@@ -604,3 +604,142 @@ func TestPathConfinementBlocksSensitivePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestStoryGraphCRUDToolsEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+	ws := t.TempDir()
+
+	// Bind workspace & get initial story_dir
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter failed: err=%v res=%#v", err, openRes)
+	}
+	storyDir := openRes.StructuredContent.(map[string]any)["story"].(map[string]any)["folderPath"].(string)
+
+	// 1. Add cluster, branch, and two nodes
+	clRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_cluster",
+		Arguments: map[string]any{"story_dir": storyDir, "title": "Act I", "color": "#C7D2FE", "timeline_id": "main", "timeline_t": 20},
+	})
+	if err != nil || clRes.IsError {
+		t.Fatalf("add_story_cluster failed: err=%v res=%#v", err, clRes)
+	}
+	clusterID := clRes.StructuredContent.(map[string]any)["cluster"].(map[string]any)["id"].(string)
+
+	brRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_branch",
+		Arguments: map[string]any{"story_dir": storyDir, "title": "Subplot", "fork_t": 40, "offset_y": -140},
+	})
+	if err != nil || brRes.IsError {
+		t.Fatalf("add_story_branch failed: err=%v res=%#v", err, brRes)
+	}
+	branchID := brRes.StructuredContent.(map[string]any)["branch"].(map[string]any)["id"].(string)
+
+	n1Res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir":   storyDir,
+			"kind":        "note",
+			"title":       "Opening",
+			"body":        "It began quietly.",
+			"timeline_id": "main",
+			"timeline_t":  10,
+			"cluster_id":  clusterID,
+		},
+	})
+	if err != nil || n1Res.IsError {
+		t.Fatalf("add_story_node(n1) failed: err=%v res=%#v", err, n1Res)
+	}
+	n1ID := n1Res.StructuredContent.(map[string]any)["node"].(map[string]any)["id"].(string)
+
+	n2Res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_node",
+		Arguments: map[string]any{"story_dir": storyDir, "kind": "research", "title": "Sources", "timeline_id": branchID, "timeline_t": 55},
+	})
+	if err != nil || n2Res.IsError {
+		t.Fatalf("add_story_node(n2) failed: err=%v res=%#v", err, n2Res)
+	}
+	n2ID := n2Res.StructuredContent.(map[string]any)["node"].(map[string]any)["id"].(string)
+
+	// 2. Connect nodes with dashed arc, update node/cluster/timeline/meta
+	edgeRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "connect_story_nodes",
+		Arguments: map[string]any{
+			"story_dir": storyDir,
+			"source_id": n1ID,
+			"target_id": n2ID,
+			"style":     "arc",
+			"label":     "recalls",
+		},
+	})
+	if err != nil || edgeRes.IsError {
+		t.Fatalf("connect_story_nodes failed: err=%v res=%#v", err, edgeRes)
+	}
+	edgeID := edgeRes.StructuredContent.(map[string]any)["edge"].(map[string]any)["id"].(string)
+
+	if updRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_story_node",
+		Arguments: map[string]any{"story_dir": storyDir, "node_id": n1ID, "title": "Opening Revised", "tags": []string{"reviewed"}},
+	}); err != nil || updRes.IsError {
+		t.Fatalf("update_story_node failed: err=%v res=%#v", err, updRes)
+	}
+	if updCl, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_story_cluster",
+		Arguments: map[string]any{"story_dir": storyDir, "cluster_id": clusterID, "title": "Act I — Setup"},
+	}); err != nil || updCl.IsError {
+		t.Fatalf("update_story_cluster failed: err=%v res=%#v", err, updCl)
+	}
+	if updTl, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_story_timeline",
+		Arguments: map[string]any{"story_dir": storyDir, "timeline_id": "main", "narrative": "Main arc overview"},
+	}); err != nil || updTl.IsError {
+		t.Fatalf("update_story_timeline failed: err=%v res=%#v", err, updTl)
+	}
+	if metaRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_story_meta",
+		Arguments: map[string]any{
+			"story_dir": storyDir,
+			"skill_bindings": map[string]any{
+				"preActivate": []string{"plain-english"},
+				"review":      []string{"readability"},
+			},
+		},
+	}); err != nil || metaRes.IsError {
+		t.Fatalf("update_story_meta failed: err=%v res=%#v", err, metaRes)
+	}
+
+	// 3. Read full graph and verify mutations
+	graphRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_story_graph",
+		Arguments: map[string]any{"story_dir": storyDir},
+	})
+	if err != nil || graphRes.IsError {
+		t.Fatalf("get_story_graph failed: err=%v res=%#v", err, graphRes)
+	}
+	gStory := graphRes.StructuredContent.(map[string]any)
+	if len(gStory["nodes"].([]any)) != 2 || len(gStory["edges"].([]any)) != 1 || len(gStory["clusters"].([]any)) != 1 || len(gStory["timelines"].([]any)) != 2 {
+		t.Fatalf("unexpected graph counts: %#v", gStory)
+	}
+
+	// 4. Delete edge, node, cluster, and branch cleanly
+	for _, del := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"delete_story_edge", map[string]any{"story_dir": storyDir, "edge_id": edgeID}},
+		{"delete_story_node", map[string]any{"story_dir": storyDir, "node_id": n2ID}},
+		{"delete_story_cluster", map[string]any{"story_dir": storyDir, "cluster_id": clusterID}},
+		{"delete_story_branch", map[string]any{"story_dir": storyDir, "timeline_id": branchID}},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: del.tool, Arguments: del.args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s failed: err=%v res=%#v", del.tool, err, res)
+		}
+	}
+}

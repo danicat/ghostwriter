@@ -85,4 +85,103 @@ func TestValidateLocalPathSecurity(t *testing.T) {
 	if _, err := ValidateLocalPath(validNew, []string{wsDir}); err != nil {
 		t.Fatalf("expected valid child inside workspace to pass, got %v", err)
 	}
+
+	// 8. Reject empty/whitespace rawPath and whitespace-only allowedRoots
+	if _, err := ValidateLocalPath("   ", []string{wsDir}); err == nil {
+		t.Fatalf("expected whitespace rawPath to be rejected")
+	}
+	if _, err := ValidateLocalPath(validNew, []string{"   "}); err == nil {
+		t.Fatalf("expected whitespace-only allowedRoots to be rejected")
+	}
+
+	// 9. Exact allowed root (rel == ".") succeeds for read and non-PLUGIN_ROOT write
+	if got, err := ValidateLocalPath(wsDir, []string{wsDir}); err != nil || CanonicalPath(got) != CanonicalPath(wsDir) {
+		t.Fatalf("ValidateLocalPath(exact root) = (%q, %v), want %q", got, err, wsDir)
+	}
+	if _, err := ValidateLocalWritePath(wsDir, []string{wsDir}); err != nil {
+		t.Fatalf("ValidateLocalWritePath(exact workspace root) unexpected error: %v", err)
+	}
+}
+
+func TestValidateWriteAndModePathSecurity(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	wsDir := filepath.Join(fakeHome, "workspace")
+	pluginRoot := filepath.Join(fakeHome, "readonly-plugin")
+	outside := filepath.Join(tmp, "outside")
+	for _, d := range []string{fakeHome, wsDir, pluginRoot, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("PLUGIN_ROOT", pluginRoot)
+
+	// 1. ValidateLocalWritePath blocks writes to PLUGIN_ROOT (root and child), while read succeeds.
+	if _, err := ValidateLocalPath(pluginRoot, []string{pluginRoot}); err != nil {
+		t.Fatalf("expected read of PLUGIN_ROOT to succeed, got %v", err)
+	}
+	if _, err := ValidateLocalWritePath(pluginRoot, []string{pluginRoot}); err == nil {
+		t.Fatalf("expected write to exact PLUGIN_ROOT to be rejected")
+	}
+	if _, err := ValidateLocalWritePath(filepath.Join(pluginRoot, "bin", "evil"), []string{pluginRoot}); err == nil {
+		t.Fatalf("expected write to child of PLUGIN_ROOT to be rejected")
+	}
+
+	// 2. ValidateRelativeWriteChild rejects null bytes, empty path, traversal, and PLUGIN_ROOT writes.
+	if _, err := ValidateRelativeWriteChild(wsDir, "bad\x00name"); err == nil {
+		t.Fatalf("expected null byte relative write child to be rejected")
+	}
+	if _, err := ValidateRelativeWriteChild(wsDir, "   "); err == nil {
+		t.Fatalf("expected empty relative write child to be rejected")
+	}
+	if _, err := ValidateRelativeWriteChild(wsDir, "../escape.txt"); err == nil {
+		t.Fatalf("expected traversal relative write child to be rejected")
+	}
+	if _, err := ValidateRelativeWriteChild(pluginRoot, "evil.txt"); err == nil {
+		t.Fatalf("expected relative write inside PLUGIN_ROOT to be rejected")
+	}
+	if _, err := ValidateRelativeWriteChild(wsDir, "assets/diagram.png"); err != nil {
+		t.Fatalf("expected valid relative write child inside wsDir, got %v", err)
+	}
+
+	// 3. Mode-aware path confinement: bound workspace vs unbound $HOME.
+	if _, err := ResolveModeStoryRead(wsDir, ""); err == nil {
+		t.Fatalf("expected empty target in ResolveModeStoryRead to fail")
+	}
+	if _, err := ResolveModeStoryRead(wsDir, "bad\x00path"); err == nil {
+		t.Fatalf("expected null byte target in ResolveModeStoryRead to fail")
+	}
+	wsChild := filepath.Join(wsDir, "story.ghostwriter")
+	homeSibling := filepath.Join(fakeHome, "other.ghostwriter")
+	if _, err := ResolveModeStoryRead(wsDir, wsChild); err != nil {
+		t.Fatalf("bound read inside workspace failed: %v", err)
+	}
+	if _, err := ResolveModeStoryRead(wsDir, homeSibling); err == nil {
+		t.Fatalf("expected bound read outside workspace (in $HOME) to be rejected")
+	}
+	if _, err := ResolveModeStoryWrite(wsDir, wsChild); err != nil {
+		t.Fatalf("bound write inside workspace failed: %v", err)
+	}
+	if _, err := ResolveModeStoryWrite(wsDir, homeSibling); err == nil {
+		t.Fatalf("expected bound write outside workspace to be rejected")
+	}
+
+	// Unbound mode: confined strictly to $HOME, blocks outside and PLUGIN_ROOT writes.
+	if _, err := ResolveModeStoryRead("", homeSibling); err != nil {
+		t.Fatalf("unbound read under $HOME failed: %v", err)
+	}
+	if _, err := ResolveModeStoryRead("", filepath.Join(outside, "leak.ghostwriter")); err == nil {
+		t.Fatalf("expected unbound read outside $HOME to be rejected")
+	}
+	if _, err := ResolveModeStoryWrite("", homeSibling); err != nil {
+		t.Fatalf("unbound write under $HOME failed: %v", err)
+	}
+	if _, err := ResolveModeStoryWrite("", filepath.Join(outside, "leak.ghostwriter")); err == nil {
+		t.Fatalf("expected unbound write outside $HOME to be rejected")
+	}
+	if _, err := ResolveModeStoryWrite("", filepath.Join(pluginRoot, "tamper.json")); err == nil {
+		t.Fatalf("expected unbound write inside PLUGIN_ROOT to be rejected")
+	}
 }

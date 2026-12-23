@@ -235,14 +235,19 @@ func resolveModeStoryPath(workspace, target string, forWrite bool) (string, erro
 		return "", errors.New("path is empty")
 	}
 	ws := strings.TrimSpace(workspace)
+	if ws != "" {
+		candidate := trimmed
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(ws, candidate)
+		}
+		return validateLocalPath(candidate, []string{ws}, forWrite)
+	}
 	homeDir, err := os.UserHomeDir()
-	if err != nil && ws == "" {
+	if err != nil {
 		return "", fmt.Errorf("resolve user home directory: %w", err)
 	}
 	var roots []string
-	if ws != "" {
-		roots = append(roots, ws)
-	} else if homeDir != "" {
+	if homeDir != "" {
 		roots = append(roots, homeDir)
 	}
 	guard, err := cachedGuard(roots)
@@ -250,9 +255,9 @@ func resolveModeStoryPath(workspace, target string, forWrite bool) (string, erro
 		return "", err
 	}
 	if forWrite {
-		return guard.ResolveModeWrite(ws, homeDir, trimmed)
+		return guard.ResolveModeWrite("", homeDir, trimmed)
 	}
-	return guard.ResolveModeRead(ws, homeDir, trimmed)
+	return guard.ResolveModeRead("", homeDir, trimmed)
 }
 
 // ResolveModeStoryRead validates a story or directory read path using mcp-app-kit's
