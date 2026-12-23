@@ -26,10 +26,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+var version = "0.3.0"
+
 func main() {
 	rt, err := stdio.Parse(stdio.Config{
 		Name:    "ghostwriter",
-		Version: "0.3.0",
+		Version: version,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ghostwriter: %v\n", err)
