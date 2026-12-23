@@ -5,7 +5,7 @@
 ## What it does
 
 - **Sacred Timeline with branching and narrative spine**: Anchor beats along a draggable, stretchable primary timeline, attach a broad-strokes narrative thesis and cover/key visual (blog hero image, book cover, poster, or title illustration), and fork subplot branches that optionally merge back.
-- **Multimodal cards and editorial flags**: Double-click empty canvas to jot a note, attach local files or URLs, place draggable Voice Note cards with explicit Record/Stop controls and selectable local microphone inputs (native macOS AVFoundation or `ffmpeg`/`sox`), or add `research`, `illustration`, and `task` cards. Mark note cards with **Citation** (preserve verbatim) or **Copyedit only** (grammar and typos without changing voice).
+- **Multimodal cards and editorial flags**: Double-click empty canvas to jot a note, attach local files or URLs, place draggable Voice Note cards with explicit Record/Stop controls and selectable local microphone inputs (`ffmpeg` or `sox`), or add `research`, `image`, and `task` cards. Mark note cards with **Citation** (preserve verbatim) or **Copyedit only** (grammar and typos without changing voice).
 - **Clusters, callback arcs, and PNG export**: Group cards under named cluster halos, anchor clusters directly to the timeline, connect any two cards or clusters with directed (`->`), bidirectional (`<->`), or dashed narrative callback arcs, and export the full Sacred Timeline as a high-resolution 2x PNG.
 - **Git-safe workspace bundles**: Every story lives as a self-contained `<slug>.ghostwriter/` folder (`story.json`, `assets/`, and `materialise.json`) inside your active workspace or linked Git worktree, with zero absolute filesystem paths written to tracked JSON files.
 - **Host-agent delegated AI**: Ghostwriter never asks for separate API keys. Research, Nano Banana 3 illustrations, canvas Task cards, and Materialise handoffs route cleanly through your active Antigravity conversation and enforce every story-selected Agent Skill.
@@ -16,7 +16,7 @@
 agy plugin install https://github.com/danicat/ghostwriter
 ```
 
-No Go toolchain or manual binary download is required. On first launch, Ghostwriter automatically downloads and SHA-256-verifies the matching release binary (and native macOS microphone helper) into `${PLUGIN_DATA}/bin/`, keeping `${PLUGIN_ROOT}` strictly read-only.
+No Go toolchain or manual binary download is required. On first launch, Ghostwriter automatically downloads and SHA-256-verifies the matching release binary into `${PLUGIN_DATA}/bin/`, keeping `${PLUGIN_ROOT}` strictly read-only. For local microphone recording, install `ffmpeg` (`brew install ffmpeg` on macOS) or `sox`.
 
 ## Build from source (local dev)
 
@@ -25,7 +25,7 @@ chmod +x scripts/install.sh
 ./scripts/install.sh
 ```
 
-This builds the single-file Vite UI, embeds it into the Go MCP server binary, compiles `ghostwriter-rec` on macOS when `swiftc` is available, and installs the local dev build into `~/.gemini/config/plugins/ghostwriter/` (local dev builds always take precedence over downloaded release binaries).
+This builds the single-file Vite UI, embeds it into the Go MCP server binary, and installs the local dev build into `~/.gemini/config/plugins/ghostwriter/` (local dev builds always take precedence over downloaded release binaries).
 
 ## Fast UI iteration
 

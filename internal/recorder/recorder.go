@@ -16,7 +16,6 @@ package recorder
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -39,14 +38,14 @@ type AudioDevice struct {
 
 // Status describes the microphone recorder capability and active session.
 type Status struct {
-	Available   bool          `json:"available"`
-	Backend     string        `json:"backend"`
-	Detail      string        `json:"detail"`
-	Recording   bool          `json:"recording"`
-	ElapsedSec  float64       `json:"elapsedSec,omitempty"`
-	OutputPath  string        `json:"outputPath,omitempty"`
-	StoryDir    string        `json:"storyDir,omitempty"`
-	Devices     []AudioDevice `json:"devices,omitempty"`
+	Available  bool          `json:"available"`
+	Backend    string        `json:"backend"`
+	Detail     string        `json:"detail"`
+	Recording  bool          `json:"recording"`
+	ElapsedSec float64       `json:"elapsedSec,omitempty"`
+	OutputPath string        `json:"outputPath,omitempty"`
+	StoryDir   string        `json:"storyDir,omitempty"`
+	Devices    []AudioDevice `json:"devices,omitempty"`
 }
 
 // Result is returned when a recording stops cleanly.
@@ -73,7 +72,7 @@ type Manager struct {
 	backendName string
 }
 
-// NewManager detects the best local recording backend (native macOS helper, ffmpeg, or sox).
+// NewManager detects the best local recording backend (ffmpeg or sox).
 func NewManager() *Manager {
 	m := &Manager{}
 	m.detectBackend()
@@ -81,46 +80,26 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) detectBackend() {
-	if runtime.GOOS == "darwin" {
-		// 1. Check MCP_APP_KIT_COMPANIONS JSON map (set by @danicat/mcp-app-kit launcher).
-		if raw := strings.TrimSpace(os.Getenv("MCP_APP_KIT_COMPANIONS")); raw != "" {
-			var companions map[string]string
-			if err := json.Unmarshal([]byte(raw), &companions); err == nil {
-				if p := strings.TrimSpace(companions["ghostwriter-rec"]); p != "" {
-					if info, err := os.Stat(p); err == nil && !info.IsDir() {
-						m.helperPath = p
-						m.backendName = "avfoundation"
-						return
-					}
-				}
-			}
-		}
-		// 2. Check sibling ghostwriter-rec native helper (local dev builds in PLUGIN_ROOT/bin).
-		if exe, err := os.Executable(); err == nil {
-			candidate := filepath.Join(filepath.Dir(exe), "ghostwriter-rec")
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				m.helperPath = candidate
-				m.backendName = "avfoundation"
-				return
-			}
-		}
-		if p, err := exec.LookPath("ghostwriter-rec"); err == nil {
-			m.helperPath = p
-			m.backendName = "avfoundation"
-			return
-		}
-	}
-	// Check ffmpeg.
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		m.helperPath = p
 		m.backendName = "ffmpeg"
 		return
 	}
-	// Check sox/rec.
 	if p, err := exec.LookPath("rec"); err == nil {
 		m.helperPath = p
 		m.backendName = "sox"
 		return
+	}
+}
+
+func missingRecorderDetail(goos string) string {
+	switch goos {
+	case "darwin":
+		return "No local audio recorder found. Install ffmpeg (`brew install ffmpeg`) or SoX (`brew install sox`) and retry."
+	case "windows":
+		return "No local audio recorder found. Install ffmpeg (`winget install Gyan.FFmpeg`) and ensure it is on PATH."
+	default:
+		return "No local audio recorder found. Install ffmpeg (or SoX) and ensure it is on PATH."
 	}
 }
 
@@ -139,15 +118,13 @@ func (m *Manager) statusSnapshot() (st Status, backend, helper string) {
 	helper = m.helperPath
 	backend = m.backendName
 	switch m.backendName {
-	case "avfoundation":
-		st.Detail = "Native macOS AVFoundation microphone recorder ready."
 	case "ffmpeg":
 		st.Detail = "Local ffmpeg microphone recorder ready."
 	case "sox":
 		st.Detail = "Local SoX microphone recorder ready."
 	default:
 		st.Backend = "none"
-		st.Detail = "No local audio recorder found. Run scripts/install.sh on macOS to compile ghostwriter-rec, or install ffmpeg."
+		st.Detail = missingRecorderDetail(runtime.GOOS)
 	}
 	if m.cmd != nil {
 		st.ElapsedSec = time.Since(m.startedAt).Seconds()
@@ -174,52 +151,38 @@ func (m *Manager) Status() Status {
 
 var ffmpegAVFLine = regexp.MustCompile(`\[(\d+)\]\s+(.+)$`)
 
+func parseFFmpegAVFoundationDevices(output string) []AudioDevice {
+	var devices []AudioDevice
+	inAudio := false
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "AVFoundation audio devices:") {
+			inAudio = true
+			continue
+		}
+		if inAudio && strings.Contains(line, "AVFoundation") && strings.Contains(line, "devices:") {
+			break
+		}
+		if !inAudio {
+			continue
+		}
+		if m := ffmpegAVFLine.FindStringSubmatch(strings.TrimSpace(line)); len(m) == 3 {
+			devices = append(devices, AudioDevice{
+				ID:        m[1],
+				Name:      strings.TrimSpace(m[2]),
+				IsDefault: len(devices) == 0,
+			})
+		}
+	}
+	return devices
+}
+
 func listBackendDevices(backend, helper string) []AudioDevice {
-	if helper == "" {
+	if helper == "" || backend != "ffmpeg" || runtime.GOOS != "darwin" {
 		return nil
 	}
-	switch backend {
-	case "avfoundation":
-		out, err := exec.Command(helper, "--list-devices").Output()
-		if err != nil {
-			return nil
-		}
-		var devices []AudioDevice
-		if err := json.Unmarshal(bytes.TrimSpace(out), &devices); err != nil {
-			return nil
-		}
-		return devices
-	case "ffmpeg":
-		if runtime.GOOS != "darwin" {
-			return nil
-		}
-		// ffmpeg prints avfoundation device listings to stderr and exits non-zero.
-		out, _ := exec.Command(helper, "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
-		var devices []AudioDevice
-		inAudio := false
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.Contains(line, "AVFoundation audio devices:") {
-				inAudio = true
-				continue
-			}
-			if inAudio && strings.Contains(line, "AVFoundation") && strings.Contains(line, "devices:") {
-				break
-			}
-			if !inAudio {
-				continue
-			}
-			if m := ffmpegAVFLine.FindStringSubmatch(strings.TrimSpace(line)); len(m) == 3 {
-				devices = append(devices, AudioDevice{
-					ID:        m[1],
-					Name:      strings.TrimSpace(m[2]),
-					IsDefault: len(devices) == 0,
-				})
-			}
-		}
-		return devices
-	default:
-		return nil
-	}
+	// ffmpeg prints avfoundation device listings to stderr and exits non-zero.
+	out, _ := exec.Command(helper, "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
+	return parseFFmpegAVFoundationDevices(string(out))
 }
 
 // Start begins recording microphone audio into <storyDir>/assets/.
@@ -235,7 +198,7 @@ func (m *Manager) Start(storyDir, deviceID string) error {
 		m.detectBackend()
 	}
 	if m.backendName == "" {
-		return errors.New("no local microphone recorder found (compile ghostwriter-rec or install ffmpeg)")
+		return errors.New(missingRecorderDetail(runtime.GOOS))
 	}
 
 	assetsDir := filepath.Join(storyDir, "assets")
@@ -249,30 +212,25 @@ func (m *Manager) Start(storyDir, deviceID string) error {
 	var cmd *exec.Cmd
 
 	switch m.backendName {
-	case "avfoundation":
-		ext = ".m4a"
-		mimeType = "audio/mp4"
-		rel := filepath.Join("assets", "voice-"+ts+ext)
-		abs := filepath.Join(storyDir, rel)
-		if deviceID != "" {
-			cmd = exec.Command(m.helperPath, "--device", deviceID, abs)
-		} else {
-			cmd = exec.Command(m.helperPath, abs)
-		}
-		m.relPath = rel
-		m.outputPath = abs
 	case "ffmpeg":
 		ext = ".m4a"
 		mimeType = "audio/mp4"
 		rel := filepath.Join("assets", "voice-"+ts+ext)
 		abs := filepath.Join(storyDir, rel)
-		if runtime.GOOS == "darwin" {
+		switch runtime.GOOS {
+		case "darwin":
 			inputIdx := ":0"
 			if deviceID != "" {
 				inputIdx = ":" + deviceID
 			}
 			cmd = exec.Command(m.helperPath, "-y", "-f", "avfoundation", "-i", inputIdx, "-c:a", "aac", "-b:a", "128k", abs)
-		} else {
+		case "windows":
+			inputName := "audio=default"
+			if deviceID != "" {
+				inputName = "audio=" + deviceID
+			}
+			cmd = exec.Command(m.helperPath, "-y", "-f", "dshow", "-i", inputName, "-c:a", "aac", "-b:a", "128k", abs)
+		default:
 			inputName := "default"
 			if deviceID != "" {
 				inputName = deviceID
