@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -150,8 +151,12 @@ func TestCanonicalPathAndIsWithinDir(t *testing.T) {
 	if got := CanonicalPath("   "); got != "" {
 		t.Fatalf("CanonicalPath(whitespace) = %q, want empty", got)
 	}
-	// file:// URI unwrapping
-	fileURI := "file://" + filepath.ToSlash(base)
+	// file:// URI unwrapping (RFC 8089: file:///C:/... on Windows, file:///... on Unix)
+	slashed := filepath.ToSlash(base)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	fileURI := "file://" + slashed
 	if got := CanonicalPath(fileURI); got != CanonicalPath(base) {
 		t.Fatalf("CanonicalPath(%q) = %q, want %q", fileURI, got, CanonicalPath(base))
 	}

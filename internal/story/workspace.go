@@ -44,7 +44,11 @@ func CanonicalPath(p string) string {
 	}
 	if strings.HasPrefix(trimmed, "file://") {
 		if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
-			trimmed = u.Path
+			p := u.Path
+			if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
+			}
+			trimmed = filepath.FromSlash(p)
 		}
 	}
 	abs, err := filepath.Abs(trimmed)
