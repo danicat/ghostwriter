@@ -743,3 +743,315 @@ func TestStoryGraphCRUDToolsEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleDiscoveryMaterialiseAndClearHeroBoundMode(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(fakeHome, "project")
+	outside := filepath.Join(fakeHome, "other-project")
+	exportsDir := filepath.Join(ws, "exports")
+	skillDir := filepath.Join(ws, "skills", "custom-voice")
+	for _, d := range []string{ws, outside, exportsDir, skillDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: custom-voice\ndescription: Custom test voice\n---\n# Custom Voice\n"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+	heroImg := filepath.Join(ws, "cover.png")
+	if err := os.WriteFile(heroImg, []byte("\x89PNG\r\n\x1a\nfake-png"), 0o644); err != nil {
+		t.Fatalf("write cover.png: %v", err)
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	// Connect WITHOUT io.modelcontextprotocol/ui capability to prove all 5 new tools
+	// and update_story_timeline(clear_hero) are model-visible (not app-only).
+	cs := connectTestServer(t, &mcp.ClientCapabilities{})
+
+	// Bind to workspace via open_ghostwriter.
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter(bound) failed: err=%v res=%#v", err, openRes)
+	}
+
+	// 1. create_story inside bound workspace + confinement rejection outside bound workspace.
+	createRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_story",
+		Arguments: map[string]any{
+			"title":       "Wave 7 Story",
+			"description": "Testing model-visible lifecycle tools",
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_story failed: err=%v res=%#v", err, createRes)
+	}
+	createdSC := createRes.StructuredContent.(map[string]any)
+	storyDir, _ := createdSC["story_dir"].(string)
+	if storyDir == "" || !story.IsWithinDir(storyDir, ws) {
+		t.Fatalf("created story_dir = %q, want inside %q", storyDir, ws)
+	}
+
+	if badCreate, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "create_story",
+		Arguments: map[string]any{"workspace": outside, "title": "Escape Attempt"},
+	}); err == nil && (badCreate == nil || !badCreate.IsError) {
+		t.Fatalf("expected create_story outside bound workspace to fail, got %#v", badCreate)
+	}
+
+	// 2. list_stories inside bound workspace + confinement rejection outside bound workspace.
+	listRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_stories",
+		Arguments: map[string]any{},
+	})
+	if err != nil || listRes.IsError {
+		t.Fatalf("list_stories failed: err=%v res=%#v", err, listRes)
+	}
+	storiesList := listRes.StructuredContent.(map[string]any)["stories"].([]any)
+	if len(storiesList) < 2 {
+		t.Fatalf("list_stories returned %d stories, want >= 2 (initial + Wave 7 Story)", len(storiesList))
+	}
+	if badList, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_stories",
+		Arguments: map[string]any{"workspace": outside},
+	}); err == nil && (badList == nil || !badList.IsError) {
+		t.Fatalf("expected list_stories outside bound workspace to fail, got %#v", badList)
+	}
+
+	// 3. list_skills discovers workspace-local skill + rejects outside workspace.
+	skillsRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_skills",
+		Arguments: map[string]any{},
+	})
+	if err != nil || skillsRes.IsError {
+		t.Fatalf("list_skills failed: err=%v res=%#v", err, skillsRes)
+	}
+	foundCustomSkill := false
+	for _, raw := range skillsRes.StructuredContent.(map[string]any)["skills"].([]any) {
+		if m, ok := raw.(map[string]any); ok && m["name"] == "custom-voice" {
+			foundCustomSkill = true
+			break
+		}
+	}
+	if !foundCustomSkill {
+		t.Fatalf("list_skills did not discover workspace skill custom-voice: %#v", skillsRes.StructuredContent)
+	}
+	if badSkills, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_skills",
+		Arguments: map[string]any{"workspace": outside},
+	}); err == nil && (badSkills == nil || !badSkills.IsError) {
+		t.Fatalf("expected list_skills outside bound workspace to fail, got %#v", badSkills)
+	}
+
+	// 4. update_story_timeline attach hero image then clear_hero: true.
+	attachRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_story_timeline",
+		Arguments: map[string]any{
+			"story_dir":      storyDir,
+			"timeline_id":    "main",
+			"hero_file_path": heroImg,
+			"hero_role":      "Book Cover",
+			"hero_aspect":    "2:3",
+		},
+	})
+	if err != nil || attachRes.IsError {
+		t.Fatalf("update_story_timeline(attach hero) failed: err=%v res=%#v", err, attachRes)
+	}
+	tlAfterAttach := attachRes.StructuredContent.(map[string]any)["timeline"].(map[string]any)
+	if tlAfterAttach["heroRelPath"] == "" || tlAfterAttach["heroAbsPath"] == "" {
+		t.Fatalf("expected heroRelPath and heroAbsPath to be set, got %#v", tlAfterAttach)
+	}
+
+	clearRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_story_timeline",
+		Arguments: map[string]any{
+			"story_dir":   storyDir,
+			"timeline_id": "main",
+			"clear_hero":  true,
+		},
+	})
+	if err != nil || clearRes.IsError {
+		t.Fatalf("update_story_timeline(clear_hero) failed: err=%v res=%#v", err, clearRes)
+	}
+	tlAfterClear := clearRes.StructuredContent.(map[string]any)["timeline"].(map[string]any)
+	if rel, _ := tlAfterClear["heroRelPath"].(string); rel != "" {
+		t.Fatalf("expected heroRelPath cleared, got %q", rel)
+	}
+	if abs, _ := tlAfterClear["heroAbsPath"].(string); abs != "" {
+		t.Fatalf("expected heroAbsPath cleared, got %q", abs)
+	}
+	if mime, _ := tlAfterClear["heroMimeType"].(string); mime != "" {
+		t.Fatalf("expected heroMimeType cleared, got %q", mime)
+	}
+
+	// 5. prepare_materialise writes materialise.json with resolved skill and pending task.
+	if taskRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir": storyDir,
+			"kind":      "task",
+			"title":     "Tighten Act 1",
+			"body":      "Merge duplicate setup notes",
+		},
+	}); err != nil || taskRes.IsError {
+		t.Fatalf("add_story_node(task) failed: err=%v res=%#v", err, taskRes)
+	}
+	matRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "prepare_materialise",
+		Arguments: map[string]any{
+			"story_dir":     storyDir,
+			"target_format": "blog_post",
+			"instructions":  "Keep prose crisp",
+			"output_path":   "draft.md",
+			"skill_bindings": map[string]any{
+				"preActivate": []string{"custom-voice"},
+			},
+		},
+	})
+	if err != nil || matRes.IsError {
+		t.Fatalf("prepare_materialise failed: err=%v res=%#v", err, matRes)
+	}
+	matSC := matRes.StructuredContent.(map[string]any)
+	manifestPath, _ := matSC["manifest_path"].(string)
+	if manifestPath == "" {
+		t.Fatalf("prepare_materialise returned empty manifest_path: %#v", matSC)
+	}
+	if _, err := os.Stat(manifestPath); err != nil {
+		t.Fatalf("expected materialise.json on disk at %q: %v", manifestPath, err)
+	}
+	manifest := matSC["manifest"].(map[string]any)
+	if tasks, ok := manifest["pendingTasks"].([]any); !ok || len(tasks) != 1 {
+		t.Fatalf("expected 1 pendingTask in manifest, got %#v", manifest["pendingTasks"])
+	}
+	if badMat, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "prepare_materialise",
+		Arguments: map[string]any{"story_dir": outside, "target_format": "blog_post"},
+	}); err == nil && (badMat == nil || !badMat.IsError) {
+		t.Fatalf("expected prepare_materialise outside bound workspace to fail, got %#v", badMat)
+	}
+
+	// 6. save_story_copy inside bound workspace + rejections for empty target_dir and outside path.
+	copyRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_story_copy",
+		Arguments: map[string]any{
+			"story_dir":  storyDir,
+			"target_dir": exportsDir,
+		},
+	})
+	if err != nil || copyRes.IsError {
+		t.Fatalf("save_story_copy failed: err=%v res=%#v", err, copyRes)
+	}
+	copiedDir, _ := copyRes.StructuredContent.(map[string]any)["saved_path"].(string)
+	if copiedDir == "" || !story.IsWithinDir(copiedDir, exportsDir) {
+		t.Fatalf("save_story_copy saved_path = %q, want inside %q", copiedDir, exportsDir)
+	}
+	if _, err := os.Stat(filepath.Join(copiedDir, story.StoryFileName)); err != nil {
+		t.Fatalf("expected copied story.json at %q: %v", copiedDir, err)
+	}
+	if badEmpty, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_story_copy",
+		Arguments: map[string]any{"story_dir": storyDir, "target_dir": ""},
+	}); err == nil && (badEmpty == nil || !badEmpty.IsError) {
+		t.Fatalf("expected save_story_copy with empty target_dir to fail, got %#v", badEmpty)
+	}
+	if badCopy, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_story_copy",
+		Arguments: map[string]any{"story_dir": storyDir, "target_dir": outside},
+	}); err == nil && (badCopy == nil || !badCopy.IsError) {
+		t.Fatalf("expected save_story_copy outside bound workspace to fail, got %#v", badCopy)
+	}
+}
+
+func TestLifecycleAndMaterialiseUnboundHomeAndScratchConfinement(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	docsDir := filepath.Join(fakeHome, "Documents")
+	outsideHome := filepath.Join(tmp, "outside-home")
+	for _, d := range []string{docsDir, outsideHome} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	cs := connectTestServer(t, &mcp.ClientCapabilities{})
+
+	// 1. Unbound create_story with no workspace creates an isolated scratch story.
+	scratchCreate, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "create_story",
+		Arguments: map[string]any{"title": "Scratch Idea"},
+	})
+	if err != nil || scratchCreate.IsError {
+		t.Fatalf("unbound create_story (scratch) failed: err=%v res=%#v", err, scratchCreate)
+	}
+	scratchDir, _ := scratchCreate.StructuredContent.(map[string]any)["story_dir"].(string)
+	if scratchDir == "" {
+		t.Fatalf("expected non-empty scratch story_dir")
+	}
+
+	// 2. Unbound list_stories returns the active scratch story.
+	listRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_stories",
+		Arguments: map[string]any{},
+	})
+	if err != nil || listRes.IsError {
+		t.Fatalf("unbound list_stories failed: err=%v res=%#v", err, listRes)
+	}
+	stories := listRes.StructuredContent.(map[string]any)["stories"].([]any)
+	if len(stories) != 1 || stories[0].(map[string]any)["scope"] != "scratch" {
+		t.Fatalf("expected 1 scratch story summary, got %#v", stories)
+	}
+
+	// 3. Unbound prepare_materialise syncs a scratch manifest_resource_uri.
+	matRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "prepare_materialise",
+		Arguments: map[string]any{
+			"story_dir":     scratchDir,
+			"target_format": "short_story",
+		},
+	})
+	if err != nil || matRes.IsError {
+		t.Fatalf("unbound prepare_materialise failed: err=%v res=%#v", err, matRes)
+	}
+	matURI, _ := matRes.StructuredContent.(map[string]any)["manifest_resource_uri"].(string)
+	if !strings.HasPrefix(matURI, "ghostwriter://scratch/") {
+		t.Fatalf("expected ghostwriter://scratch/... manifest_resource_uri, got %q", matURI)
+	}
+
+	// 4. Unbound save_story_copy works under $HOME and rejects paths outside $HOME.
+	copyRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_story_copy",
+		Arguments: map[string]any{
+			"story_dir":  scratchDir,
+			"target_dir": docsDir,
+		},
+	})
+	if err != nil || copyRes.IsError {
+		t.Fatalf("unbound save_story_copy under $HOME failed: err=%v res=%#v", err, copyRes)
+	}
+	savedPath, _ := copyRes.StructuredContent.(map[string]any)["saved_path"].(string)
+	if !story.IsWithinDir(savedPath, docsDir) {
+		t.Fatalf("saved_path = %q, want inside %q", savedPath, docsDir)
+	}
+	if badCopy, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_story_copy",
+		Arguments: map[string]any{"story_dir": scratchDir, "target_dir": outsideHome},
+	}); err == nil && (badCopy == nil || !badCopy.IsError) {
+		t.Fatalf("expected unbound save_story_copy outside $HOME to fail, got %#v", badCopy)
+	}
+
+	// 5. Unbound create_story outside $HOME fails fast.
+	if badCreate, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "create_story",
+		Arguments: map[string]any{"workspace": outsideHome, "title": "Outside Home"},
+	}); err == nil && (badCreate == nil || !badCreate.IsError) {
+		t.Fatalf("expected unbound create_story outside $HOME to fail, got %#v", badCreate)
+	}
+}
