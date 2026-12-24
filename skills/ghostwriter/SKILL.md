@@ -21,6 +21,7 @@ Ghostwriter owns storytelling, unrestricted messy multimodal capture, Sacred Tim
 ## Canvas Tools
 
 - **Open, discover & manage stories**: `open_ghostwriter`, `list_stories`, `create_story`, `save_story_copy`, `get_story_graph`, `update_story_meta`, `list_skills`, `prepare_materialise`
+- **Settings**: `get_settings`, `update_settings` (non-secret two-tier General + This Workspace preferences including `theme: "system" | "light" | "dark"`)
 - **Nodes**: `add_story_node`, `update_story_node`, `delete_story_node`
 - **Timelines & branches**: `add_story_branch`, `update_story_timeline` (including `clear_hero: true` to remove a cover/hero image), `delete_story_branch`
 - **Edges**: `connect_story_nodes`, `update_story_edge`, `delete_story_edge`

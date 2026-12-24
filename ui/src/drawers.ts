@@ -136,13 +136,13 @@ export function renderDrawer(): void {
           })()}
           <div class="field">
             <label>Style &amp; Direction (optional)</label>
-            <textarea id="mat-instructions" placeholder="Voice, tone, POV, pacing, or anything Gemini should emphasise…">${escapeHtml(state.materialiseInstructions)}</textarea>
+            <textarea id="mat-instructions" placeholder="Voice, tone, POV, pacing, or anything Host AI should emphasise…">${escapeHtml(state.materialiseInstructions)}</textarea>
           </div>
           <div class="field">
             <label>Output File Name (optional)</label>
             <input id="mat-output" type="text" placeholder="e.g. draft.md" value="${escapeHtml(state.materialiseOutput)}"/>
           </div>
-          <button class="btn-primary" id="btn-run-materialise">${icons.materialise(15)}<span>Send to Gemini to Materialise</span></button>
+          <button class="btn-primary" id="btn-run-materialise">${icons.materialise(15)}<span>Send to Host AI to Materialise</span></button>
         </div>
       </div>
     `;

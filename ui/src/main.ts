@@ -16,8 +16,6 @@
 
 import './styles.css';
 import {
-  applyHostContext,
-  applyTheme,
   createResponsiveToolbar,
   initKitTooltips,
   isScratchWorkspacePath,
@@ -44,6 +42,7 @@ import {
 import { brandLogoSVG, icons } from './icons';
 import {
   app,
+  applyEffectiveTheme,
   avoidNodeCollisionLocal,
   callTool,
   cloneStory,
@@ -245,6 +244,7 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
     if (state.responsiveToolbar) {
       state.responsiveToolbar.setLayout(state.preferences.toolbarLayout === 'wrap' ? 'wrap' : 'scroll');
     }
+    applyEffectiveTheme();
   }
   if (payload.recorder) state.recorder = payload.recorder;
 
@@ -951,7 +951,7 @@ function renderAll(): void {
       </div>
       ${state.story.nodes.length === 0 ? `<div class="canvas-hint">Drop images, audio, videos, or files anywhere · Drag cluster titles to move groups</div>` : ''}
       <div id="drawer-host"></div>
-      <button class="materialise-fab" id="btn-materialise" title="Hand off the timeline, skills, and all assets to Gemini">
+      <button class="materialise-fab" id="btn-materialise" data-kit-tooltip="Hand off the timeline, skills, and assets to Host AI">
         ${icons.materialise(16)}
         <span>Materialise</span>
       </button>
@@ -1333,9 +1333,10 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
+  state.lastHostContext = ctx || null;
   refreshHostCapabilities();
   syncWorkspaceBindControlState();
-  applyHostContext(ctx);
+  applyEffectiveTheme();
   renderZone4();
 };
 
@@ -1350,12 +1351,8 @@ async function init(): Promise<void> {
     refreshHostCapabilities();
     syncWorkspaceBindControlState();
 
-    const ctx = app.getHostContext();
-    if (ctx) {
-      applyHostContext(ctx);
-    } else if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    }
+    state.lastHostContext = app.getHostContext() || null;
+    applyEffectiveTheme();
     renderZone4();
 
     // Restore bound workspace/story on side-pane close/reopen, or initialize blank
@@ -1380,9 +1377,7 @@ async function init(): Promise<void> {
       }
     }, 2000);
   } catch {
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    }
+    applyEffectiveTheme();
   }
 }
 

@@ -1055,3 +1055,94 @@ func TestLifecycleAndMaterialiseUnboundHomeAndScratchConfinement(t *testing.T) {
 		t.Fatalf("expected unbound create_story outside $HOME to fail, got %#v", badCreate)
 	}
 }
+
+func TestModelSettingsTwoTierThemeAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(fakeHome, "project")
+	outside := filepath.Join(fakeHome, "other-project")
+	for _, d := range []string{ws, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	cs := connectTestServer(t, &mcp.ClientCapabilities{})
+
+	// Bind to workspace.
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	}); err != nil || res.IsError {
+		t.Fatalf("open_ghostwriter(bound) failed: err=%v res=%#v", err, res)
+	}
+
+	// 1. Default theme is "system".
+	getRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_settings",
+		Arguments: map[string]any{},
+	})
+	if err != nil || getRes.IsError {
+		t.Fatalf("get_settings failed: err=%v res=%#v", err, getRes)
+	}
+	prefs := getRes.StructuredContent.(map[string]any)["preferences"].(map[string]any)
+	if prefs["theme"] != "system" {
+		t.Fatalf("default theme = %#v, want \"system\"", prefs["theme"])
+	}
+
+	// 2. Save General theme = "light", then override This Workspace theme = "dark".
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_settings",
+		Arguments: map[string]any{
+			"scope": "global",
+			"patch": map[string]any{"theme": "light", "defaultFormat": "blog_post"},
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("update_settings(global) failed: err=%v res=%#v", err, res)
+	}
+	wsRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_settings",
+		Arguments: map[string]any{
+			"scope": "workspace",
+			"patch": map[string]any{"theme": "dark"},
+		},
+	})
+	if err != nil || wsRes.IsError {
+		t.Fatalf("update_settings(workspace) failed: err=%v res=%#v", err, wsRes)
+	}
+	wsPrefs := wsRes.StructuredContent.(map[string]any)["preferences"].(map[string]any)
+	if wsPrefs["theme"] != "dark" || wsPrefs["defaultFormat"] != "blog_post" {
+		t.Fatalf("effective prefs after workspace override = %#v, want theme=dark defaultFormat=blog_post", wsPrefs)
+	}
+
+	// 3. Reset workspace theme override falls back to General ("light").
+	resetRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_settings",
+		Arguments: map[string]any{"reset_key": "theme"},
+	})
+	if err != nil || resetRes.IsError {
+		t.Fatalf("update_settings(reset_key) failed: err=%v res=%#v", err, resetRes)
+	}
+	afterReset := resetRes.StructuredContent.(map[string]any)["preferences"].(map[string]any)
+	if afterReset["theme"] != "light" {
+		t.Fatalf("theme after reset_key = %#v, want \"light\"", afterReset["theme"])
+	}
+
+	// 4. Reject invalid theme values, unknown/secret keys, and out-of-workspace paths.
+	for _, bad := range []map[string]any{
+		{"scope": "global", "patch": map[string]any{"theme": "neon"}},
+		{"scope": "global", "patch": map[string]any{"apiKey": "secret"}},
+		{"scope": "workspace", "workspace": outside, "patch": map[string]any{"theme": "dark"}},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "update_settings",
+			Arguments: bad,
+		})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Fatalf("expected update_settings(%#v) to fail, got %#v", bad, res)
+		}
+	}
+}

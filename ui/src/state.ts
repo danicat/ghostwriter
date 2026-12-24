@@ -16,12 +16,15 @@
 
 import { App } from '@modelcontextprotocol/ext-apps';
 import {
+  applyHostContext,
+  applyTheme,
   createToastRegion,
   dismissKitTooltips,
   formatPathWithSlashBreaks,
   type FilePickerDialogHandle,
   type FilePickerMode,
   type FormModalHandle,
+  type HostContextLike,
   type KitTooltipsHandle,
   type ResponsiveToolbarHandle,
   type SettingsDialogHandle,
@@ -91,7 +94,8 @@ export const state = {
   isScratch: true,
   scratchResourceUri: '',
   workspaceInfo: { scopeKey: '', label: 'Unbound scratchpad' } as WorkspaceInfo,
-  preferences: { defaultFormat: 'short_story', snapToTimeline: true, showGrid: true, toolbarLayout: 'scroll' } as Preferences,
+  preferences: { defaultFormat: 'short_story', snapToTimeline: true, showGrid: true, toolbarLayout: 'scroll', theme: 'system' } as Preferences,
+  lastHostContext: null as HostContextLike | null,
   settingsSnapshot: null as SettingsSnapshot | null,
   recorder: { available: false, backend: 'none', detail: 'Checking…', recording: false } as RecorderStatus,
 
@@ -266,6 +270,48 @@ export function showStatus(msg: string, duration = 2600): void {
 
 export function updateStatusBanner(): void {
   // Handled by Shadow-DOM top-layer ToastRegion (non-clipping).
+}
+
+/**
+ * Remove host-injected inline CSS theme variables (`--color-*`) from `:root`
+ * so explicit Light or Dark overrides are never overwritten by an opposite-theme host.
+ */
+export function clearHostInlineThemeVars(rootEl: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null): void {
+  if (!rootEl) return;
+  const toRemove: string[] = [];
+  for (let i = 0; i < rootEl.style.length; i++) {
+    const prop = rootEl.style.item(i);
+    if (prop && prop.startsWith('--color-')) {
+      toRemove.push(prop);
+    }
+  }
+  for (const prop of toRemove) {
+    rootEl.style.removeProperty(prop);
+  }
+}
+
+/**
+ * Apply the user's effective Theme preference (`system` | `light` | `dark`).
+ * Host CSS variables are applied ONLY in `system` mode; explicit `light` or
+ * `dark` overrides strip any prior host inline `--color-*` tokens.
+ */
+export function applyEffectiveTheme(): void {
+  const pref = state.preferences.theme || 'system';
+  if (pref === 'light' || pref === 'dark') {
+    clearHostInlineThemeVars();
+    applyTheme(pref);
+    return;
+  }
+  if (state.lastHostContext) {
+    applyHostContext(state.lastHostContext);
+    return;
+  }
+  clearHostInlineThemeVars();
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  } else {
+    applyTheme('light');
+  }
 }
 
 export async function callTool<T = any>(name: string, args: Record<string, any> = {}): Promise<T> {

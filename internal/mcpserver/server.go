@@ -82,6 +82,7 @@ func New(st *story.Store, rec *recorder.Manager) *Server {
 			"snapToTimeline": true,
 			"showGrid":       true,
 			"toolbarLayout":  "scroll",
+			"theme":          "system",
 		},
 	})
 	if err != nil {
@@ -277,6 +278,7 @@ func (s *Server) effectivePreferences(wsRoot string) (story.Preferences, *settin
 		DefaultFormat:  "short_story",
 		SnapToTimeline: true,
 		ShowGrid:       true,
+		Theme:          "system",
 	}
 	if s.settings == nil {
 		return s.store.LoadPreferences(), nil
@@ -305,6 +307,11 @@ func (s *Server) effectivePreferences(wsRoot string) (story.Preferences, *settin
 		prefs.ToolbarLayout = v
 	} else {
 		prefs.ToolbarLayout = "scroll"
+	}
+	if v, ok := snap.Effective["theme"].(string); ok && (v == "system" || v == "light" || v == "dark") {
+		prefs.Theme = v
+	} else {
+		prefs.Theme = "system"
 	}
 	return prefs, snap
 }
@@ -1476,6 +1483,140 @@ func (s *Server) registerModelTools() {
 			"manifest":              manifest,
 		})
 	})
+
+	// 21. get_settings
+	type modelGetSettingsInput struct {
+		Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory path to inspect workspace-tier overrides."`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "get_settings",
+		Title:       "Get Settings",
+		Description: "Read non-secret two-tier Ghostwriter settings (General defaults plus optional This Workspace overrides) and effective preferences.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in modelGetSettingsInput) (*mcp.CallToolResult, any, error) {
+		wsRoot, err := s.resolveSettingsWorkspace(in.Workspace)
+		if err != nil {
+			return nil, nil, err
+		}
+		prefs, snap := s.effectivePreferences(wsRoot)
+		msg := fmt.Sprintf("Loaded Ghostwriter settings (theme=%s, defaultFormat=%s, toolbarLayout=%s).",
+			prefs.Theme, prefs.DefaultFormat, prefs.ToolbarLayout)
+		return mcpui.StructuredResult[any](msg, map[string]any{
+			"settings":    snap,
+			"preferences": prefs,
+		})
+	})
+
+	// 22. update_settings
+	type modelUpdateSettingsInput struct {
+		Scope     string         `json:"scope,omitempty" jsonschema:"Settings tier: global (default) or workspace."`
+		Workspace string         `json:"workspace,omitempty" jsonschema:"Optional workspace directory path when updating or resetting workspace overrides."`
+		Patch     map[string]any `json:"patch,omitempty" jsonschema:"Non-secret preference patch (allowed keys: theme, defaultFormat, microphoneId, snapToTimeline, showGrid, toolbarLayout)."`
+		ResetKey  string         `json:"reset_key,omitempty" jsonschema:"Optional workspace override key to reset back to General."`
+		ResetAll  bool           `json:"reset_all,omitempty" jsonschema:"Set true to reset all workspace overrides back to General."`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "update_settings",
+		Title:       "Update Settings",
+		Description: "Update or reset non-secret Ghostwriter preferences across General (${PLUGIN_DATA}/settings.json) or This Workspace (<workspace>/.ghostwriter/settings.json).",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in modelUpdateSettingsInput) (*mcp.CallToolResult, any, error) {
+		wsRoot, err := s.resolveSettingsWorkspace(in.Workspace)
+		if err != nil {
+			return nil, nil, err
+		}
+		if in.ResetAll || strings.TrimSpace(in.ResetKey) != "" {
+			var snap *settings.Snapshot
+			if strings.TrimSpace(in.ResetKey) != "" {
+				snap, err = s.settings.ResetWorkspaceKey(wsRoot, strings.TrimSpace(in.ResetKey))
+			} else {
+				snap, err = s.settings.ResetWorkspace(wsRoot)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			prefs, _ := s.effectivePreferences(wsRoot)
+			return mcpui.StructuredResult[any]("Reset Ghostwriter workspace settings.", map[string]any{
+				"settings":    snap,
+				"preferences": prefs,
+			})
+		}
+		cleanPatch, err := validateSettingsPatch(in.Patch)
+		if err != nil {
+			return nil, nil, err
+		}
+		scope := settings.ScopeGlobal
+		if strings.EqualFold(strings.TrimSpace(in.Scope), string(settings.ScopeWorkspace)) {
+			scope = settings.ScopeWorkspace
+		}
+		snap, err := s.settings.Save(scope, wsRoot, cleanPatch)
+		if err != nil {
+			return nil, nil, err
+		}
+		prefs, _ := s.effectivePreferences(wsRoot)
+		msg := fmt.Sprintf("Saved Ghostwriter %s settings (theme=%s, defaultFormat=%s).", scope, prefs.Theme, prefs.DefaultFormat)
+		return mcpui.StructuredResult[any](msg, map[string]any{
+			"settings":    snap,
+			"preferences": prefs,
+		})
+	})
+}
+
+func (s *Server) resolveSettingsWorkspace(explicitWorkspace string) (string, error) {
+	s.storyMu.Lock()
+	activeRoot := s.activeWorkspace.RootDir
+	s.storyMu.Unlock()
+	wsInput := strings.TrimSpace(explicitWorkspace)
+	if wsInput == "" {
+		return activeRoot, nil
+	}
+	if s.scratch != nil {
+		if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(wsInput), s.scratch.BaseDir()); err != nil {
+			return "", err
+		}
+	}
+	if activeRoot != "" {
+		return story.ResolveModeStoryRead(activeRoot, wsInput)
+	}
+	return story.ValidateLocalPath(wsInput, story.DefaultAllowedRoots())
+}
+
+func validateSettingsPatch(patch map[string]any) (map[string]any, error) {
+	if len(patch) == 0 {
+		return nil, errors.New("patch is required (or set reset_key / reset_all)")
+	}
+	allowed := map[string]bool{
+		"theme":          true,
+		"defaultFormat":  true,
+		"microphoneId":   true,
+		"snapToTimeline": true,
+		"showGrid":       true,
+		"toolbarLayout":  true,
+	}
+	clean := make(map[string]any, len(patch))
+	for k, v := range patch {
+		if !allowed[k] {
+			return nil, fmt.Errorf("unsupported setting key %q (allowed: theme, defaultFormat, microphoneId, snapToTimeline, showGrid, toolbarLayout)", k)
+		}
+		if k == "theme" {
+			sVal, ok := v.(string)
+			sVal = strings.ToLower(strings.TrimSpace(sVal))
+			if !ok || (sVal != "system" && sVal != "light" && sVal != "dark") {
+				return nil, fmt.Errorf("invalid theme %v: must be \"system\", \"light\", or \"dark\"", v)
+			}
+			clean[k] = sVal
+			continue
+		}
+		if k == "toolbarLayout" {
+			sVal, ok := v.(string)
+			sVal = strings.ToLower(strings.TrimSpace(sVal))
+			if !ok || (sVal != "scroll" && sVal != "wrap") {
+				return nil, fmt.Errorf("invalid toolbarLayout %v: must be \"scroll\" or \"wrap\"", v)
+			}
+			clean[k] = sVal
+			continue
+		}
+		clean[k] = v
+	}
+	return clean, nil
 }
 
 func (s *Server) listStoriesLocked(explicitWorkspace string) ([]story.StorySummary, story.WorkspaceInfo, error) {

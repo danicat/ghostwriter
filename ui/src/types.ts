@@ -155,6 +155,7 @@ export interface Preferences {
   snapToTimeline: boolean;
   showGrid: boolean;
   toolbarLayout?: 'scroll' | 'wrap';
+  theme?: 'system' | 'light' | 'dark';
 }
 
 export interface SettingsSnapshot {

@@ -50,6 +50,7 @@ import {
 import { icons } from './icons';
 import {
   app,
+  applyEffectiveTheme,
   buildMicOptionsHtml,
   callTool,
   ensureSkillBindings,
@@ -621,6 +622,7 @@ export async function refreshSettingsAndRecorder(): Promise<void> {
     if (setRes?.preferences) {
       state.preferences = setRes.preferences;
       if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+      applyEffectiveTheme();
     }
   } finally {
     renderSettingsBody();
@@ -662,6 +664,7 @@ async function saveScopedSetting(scope: SettingsScope, patch: Record<string, any
     if (res?.preferences) {
       state.preferences = res.preferences;
       if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+      applyEffectiveTheme();
     }
     uiHooks.renderCanvasOnly();
     renderSettingsBody();
@@ -680,6 +683,7 @@ async function resetWorkspaceSetting(key?: string): Promise<void> {
     if (res?.preferences) {
       state.preferences = res.preferences;
       if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+      applyEffectiveTheme();
     }
     uiHooks.renderCanvasOnly();
     renderSettingsBody();
@@ -694,12 +698,27 @@ export function renderSettingsBody(): void {
   const scope: SettingsScope = dlg.getScope();
   const body = dlg.body;
   const savedMicId = getScopedPref<string>(scope, 'microphoneId', '');
+  const savedTheme = getScopedPref<string>(scope, 'theme', 'system');
   const savedSnap = getScopedPref<boolean>(scope, 'snapToTimeline', true);
   const savedGrid = getScopedPref<boolean>(scope, 'showGrid', true);
   const savedFmt = getScopedPref<string>(scope, 'defaultFormat', 'short_story');
   const micOptions = buildMicOptionsHtml(savedMicId);
 
   body.innerHTML = `
+    <div class="settings-section">
+      <h3>Appearance</h3>
+      <div class="field-group">
+        <div class="row-between">
+          <label for="pref-theme">Theme</label>
+          <span id="ov-theme"></span>
+        </div>
+        <select id="pref-theme" class="input">
+          <option value="system" ${savedTheme === 'system' ? 'selected' : ''}>System</option>
+          <option value="light" ${savedTheme === 'light' ? 'selected' : ''}>Light</option>
+          <option value="dark" ${savedTheme === 'dark' ? 'selected' : ''}>Dark</option>
+        </select>
+      </div>
+    </div>
     <div class="settings-section">
       <h3>Voice Recording</h3>
       <div class="field-group">
@@ -733,11 +752,14 @@ export function renderSettingsBody(): void {
           <span id="ov-format"></span>
         </div>
         <select id="pref-format" class="input">
-          <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
           <option value="blog_post" ${savedFmt === 'blog_post' ? 'selected' : ''}>Blog Post</option>
-          <option value="novel_chapter" ${savedFmt === 'novel_chapter' ? 'selected' : ''}>Novel Chapter</option>
+          <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
+          <option value="poem" ${savedFmt === 'poem' ? 'selected' : ''}>Poem</option>
+          <option value="chapter" ${savedFmt === 'chapter' ? 'selected' : ''}>Chapter</option>
+          <option value="book" ${savedFmt === 'book' ? 'selected' : ''}>Book</option>
           <option value="screenplay" ${savedFmt === 'screenplay' ? 'selected' : ''}>Screenplay</option>
-          <option value="essay" ${savedFmt === 'essay' ? 'selected' : ''}>Essay</option>
+          <option value="play" ${savedFmt === 'play' ? 'selected' : ''}>Stage Play</option>
+          <option value="outline" ${savedFmt === 'outline' ? 'selected' : ''}>Outline</option>
         </select>
       </div>
       ${state.workspaceBound && (state.settingsSnapshot?.overrides?.length || 0) > 0 ? `
@@ -776,11 +798,21 @@ export function renderSettingsBody(): void {
   body.querySelector('#pref-toolbar-layout-slot')?.appendChild(toolbarLayoutControl.element);
 
   if (scope === 'workspace' && state.workspaceBound) {
+    body.querySelector('#ov-theme')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('theme'), () => void resetWorkspaceSetting('theme')));
     body.querySelector('#ov-mic')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('microphoneId'), () => void resetWorkspaceSetting('microphoneId')));
     body.querySelector('#ov-snap')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('snapToTimeline'), () => void resetWorkspaceSetting('snapToTimeline')));
     body.querySelector('#ov-grid')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('showGrid'), () => void resetWorkspaceSetting('showGrid')));
     body.querySelector('#ov-format')?.replaceWith(renderWorkspaceOverrideIndicator(isKeyOverridden('defaultFormat'), () => void resetWorkspaceSetting('defaultFormat')));
   }
+
+  body.querySelector('#pref-theme')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value as 'system' | 'light' | 'dark';
+    state.preferences.theme = val;
+    applyEffectiveTheme();
+    if (state.connected) {
+      void saveScopedSetting(scope, { theme: val });
+    }
+  });
 
   body.querySelector('#pref-mic')?.addEventListener('change', (e) => {
     const val = (e.target as HTMLSelectElement).value;

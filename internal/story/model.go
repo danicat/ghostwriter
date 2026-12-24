@@ -257,6 +257,7 @@ type Preferences struct {
 	SnapToTimeline   bool              `json:"snapToTimeline"`
 	ShowGrid         bool              `json:"showGrid"`
 	ToolbarLayout    string            `json:"toolbarLayout,omitempty"`
+	Theme            string            `json:"theme,omitempty"`
 }
 
 // NormalizeURL ensures bare hostnames (e.g. "danicat.dev") receive an https:// scheme.
