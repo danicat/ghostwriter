@@ -66,7 +66,7 @@ export type DrawerKind =
 export type PickerFilter = 'all' | 'image' | 'video';
 export type PickerMode = 'file' | 'hero' | 'node-image' | 'open-story' | 'save-story' | 'export-png';
 
-export const app = new App({ name: 'Ghostwriter', version: '0.3.1' }, {});
+export const app = new App({ name: 'Ghostwriter', version: '0.3.2' }, {});
 export const root = document.getElementById('app')!;
 
 const MAX_UNDO = 60;

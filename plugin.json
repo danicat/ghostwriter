@@ -1,6 +1,6 @@
 {
   "name": "ghostwriter",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Multimodal Sacred Timeline and mind-map canvas for turning voice notes, images, videos, files, URLs, and notes into narratives.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/danicat/ghostwriter",
