@@ -79,7 +79,7 @@ import {
   openUrlModal,
   syncWorkspaceBindControlState,
 } from './modals';
-import { loadPreviewForRelPath, loadVersionsList, renderDrawer } from './drawers';
+import { loadPreviewForRelPath, loadVersionsList, renderDrawer, requestCloseInspector } from './drawers';
 
 function persistStory(immediate = false, opts?: { replace?: boolean }): void {
   if (!state.story.folderPath) return;
@@ -1242,6 +1242,11 @@ function renderAll(): void {
 
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
+  if (e.key === 'Escape' && state.activeDrawer === 'inspector') {
+    e.preventDefault();
+    requestCloseInspector();
+    return;
+  }
   if (e.key === 'Escape' && state.draftNewNodeId) {
     e.preventDefault();
     resolveDraftNewNode(false);

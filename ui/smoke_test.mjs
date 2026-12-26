@@ -123,10 +123,11 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
       {
         id: 'n1',
         kind: 'note',
-        title: 'Opening Storm',
-        body: 'Lantern glass rattles as the tide rises.',
+        title: 'Dec 31 (Anchor): Happy New Year 2027',
+        body: '**Date:** Thu, Dec 31, 2026 (`OP-0003`)\n**Hero Angle:** Warm global New Year greeting.\n- Scheduled in Buffer\n- Approved 16:9 visual asset',
         timelineId: 'main',
         timelineT: 20,
+        clusterId: 'cluster-arc1',
         x: 260,
         y: 190,
         createdAt: '2026-12-26T05:00:00Z',
@@ -145,7 +146,15 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
       },
     ],
     edges: [],
-    clusters: [],
+    clusters: [
+      {
+        id: 'cluster-arc1',
+        title: 'Arc 1: New Year & Vacation Mode',
+        color: '#C7D2FE',
+        timelineId: 'main',
+        timelineT: 20,
+      },
+    ],
   };
 
   const mockVersions = [
@@ -325,6 +334,35 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
       { name: 'versions-light', hostTheme: 'light', appTheme: 'system', clicks: ['#btn-versions'] },
       { name: 'versions-dark', hostTheme: 'dark', appTheme: 'system', clicks: ['#btn-versions'] },
       { name: 'versions-dark-in-light-host', hostTheme: 'light', appTheme: 'dark', clicks: ['#btn-versions'] },
+      {
+        name: 'inspector-note-light',
+        hostTheme: 'light',
+        appTheme: 'system',
+        setupScript: `
+          const card = document.querySelector('.node-card[data-node-id="n1"]');
+          if (!card) throw new Error('Expected n1 node card on canvas');
+          card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 120));
+          if (!document.getElementById('ins-body-preview')) throw new Error('Expected rendered Markdown preview #ins-body-preview');
+          if (document.getElementById('ins-connect')) throw new Error('Connect From Here must be removed');
+          if (document.getElementById('ins-cancel-existing')) throw new Error('Cancel button must be removed');
+          if (document.getElementById('ins-t')) throw new Error('Timeline Position slider must be removed');
+          if (document.getElementById('ins-timeline')?.value !== 'main') throw new Error('Expected Timeline Anchor to bind to main');
+          if (document.getElementById('ins-cluster')?.value !== 'cluster-arc1') throw new Error('Expected Cluster to bind to cluster-arc1');
+        `,
+      },
+      {
+        name: 'inspector-note-dark-in-light-host',
+        hostTheme: 'light',
+        appTheme: 'dark',
+        setupScript: `
+          const card = document.querySelector('.node-card[data-node-id="n1"]');
+          if (!card) throw new Error('Expected n1 node card on canvas');
+          card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 120));
+          if (!document.getElementById('ins-body-preview')) throw new Error('Expected rendered Markdown preview #ins-body-preview in dark mode');
+        `,
+      },
       { name: 'settings-dark-in-light-host', hostTheme: 'light', appTheme: 'dark', clicks: ['#btn-settings'], expectOpenDialog: true },
     ],
   });

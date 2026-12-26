@@ -16,6 +16,7 @@
 
 import { EdgeStyle, Story, StoryNode, Timeline } from './types';
 import { kindIcon } from './icons';
+import { findNearestTimelineInBounds } from './inspector_helpers';
 
 export const SPINE_X0 = 120;
 export const SPINE_WIDTH = 960;
@@ -120,6 +121,21 @@ export function timelineX(t: number, story?: Story): number {
 export function timelineY(story: Story, timelineId: string): number {
   const tl = story.timelines.find((t) => t.id === timelineId);
   return SPINE_Y + (tl ? tl.offsetY : 0);
+}
+
+/**
+ * Finds the nearest timeline spine within `maxDist` vertically whose horizontal
+ * span actually covers `x`. Non-main branches are only eligible when `t` lies
+ * within `[forkT - 1, (mergeT ?? 100) + 1]`, preventing cards dragged above/below
+ * `main` from being hijacked onto a branch that hasn't forked yet.
+ */
+export function findNearestTimelineForPoint(
+  story: Story,
+  x: number,
+  y: number,
+  maxDist = 165,
+): { timeline: Timeline; t: number; dist: number } | null {
+  return findNearestTimelineInBounds(story.timelines, SPINE_X0, SPINE_Y, spineWidth(story), x, y, maxDist);
 }
 
 function escapeXml(s: string): string {
@@ -881,12 +897,18 @@ export function attachCanvasInteractions(
         if (cl.timelineId) {
           cl.timelineT = Math.max(0, Math.min(100, ((centerX - SPINE_X0) / sw) * 100));
         } else if (state.snapToTimeline && centerX >= SPINE_X0 - 40 && centerX <= SPINE_X0 + sw + 40) {
+          const centerT = Math.max(0, Math.min(100, ((centerX - SPINE_X0) / sw) * 100));
           for (const tl of state.story.timelines) {
+            if (tl.id !== 'main') {
+              const startT = Math.max(0, (tl.forkT ?? 0) - 1);
+              const endT = Math.min(100, (tl.mergeT ?? 100) + 1);
+              if (centerT < startT || centerT > endT) continue;
+            }
             const ty = SPINE_Y + tl.offsetY;
             const distToEdge = Math.min(Math.abs(ty - minY), Math.abs(ty - maxY));
             if (distToEdge < 75) {
               cl.timelineId = tl.id;
-              cl.timelineT = Math.max(0, Math.min(100, ((centerX - SPINE_X0) / sw) * 100));
+              cl.timelineT = centerT;
               break;
             }
           }
@@ -907,21 +929,11 @@ export function attachCanvasInteractions(
       node.y = startWorldY + dy / state.camera.scale;
 
       if (state.snapToTimeline) {
-        const sw = spineWidth(state.story);
-        let bestTl: Timeline | null = null;
-        let bestDist = 165;
-        for (const tl of state.story.timelines) {
-          const ty = SPINE_Y + tl.offsetY;
-          const d = Math.abs(node.y - ty);
-          if (d < bestDist) {
-            bestDist = d;
-            bestTl = tl;
-          }
-        }
-        if (bestTl && node.x >= SPINE_X0 - 40 && node.x <= SPINE_X0 + sw + 40) {
-          node.timelineId = bestTl.id;
-          node.timelineT = Math.max(0, Math.min(100, ((node.x - SPINE_X0) / sw) * 100));
-        } else if (bestDist >= 165) {
+        const hit = findNearestTimelineForPoint(state.story, node.x, node.y, 165);
+        if (hit) {
+          node.timelineId = hit.timeline.id;
+          node.timelineT = hit.t;
+        } else {
           node.timelineId = '';
         }
       }
@@ -976,6 +988,18 @@ export function attachCanvasInteractions(
 
   svg.addEventListener('pointerup', finishPointer);
   svg.addEventListener('pointercancel', finishPointer);
+  svg.addEventListener('dblclick', (e: MouseEvent) => {
+    const state = getState();
+    if (state.connectMode || state.branchMode) return;
+    const nodeEl = (e.target as Element | null)?.closest('.node-card');
+    if (nodeEl) {
+      const id = nodeEl.getAttribute('data-node-id');
+      if (id) {
+        callbacks.onSelectNode(id);
+        callbacks.onOpenNode(id);
+      }
+    }
+  });
 
   viewport.addEventListener('wheel', (e) => {
     e.preventDefault();

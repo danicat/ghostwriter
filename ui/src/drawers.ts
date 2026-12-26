@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
-import { BootstrapPayload, RecorderStatus, Story, StoryNode, VersionDetail, VersionMeta, VersionVerdict } from './types';
+import { BootstrapPayload, RecorderStatus, Story, StoryCluster, StoryNode, Timeline, VersionDetail, VersionMeta, VersionVerdict } from './types';
 import { resizeStorySpine, SPINE_X0, spineWidth } from './canvas';
 import { icons } from './icons';
+import { contentLabelForNodeKind, resolveInspectorDropdowns } from './inspector_helpers';
+import { renderSafeMarkdown } from './markdown';
 import {
   app,
   buildMicOptionsHtml,
@@ -145,6 +147,66 @@ export async function loadVersionDetail(versionId: string): Promise<void> {
   }
 }
 
+
+function isInspectorNodeDirty(node: StoryNode): boolean {
+  const orig = state.inspectorOrigNode;
+  if (!orig || state.inspectorNodeId !== node.id) return false;
+  return (
+    node.title !== orig.title ||
+    (node.body || '') !== orig.body ||
+    (node.url || '') !== orig.url ||
+    (node.timelineId || '') !== orig.timelineId ||
+    (node.clusterId || '') !== orig.clusterId ||
+    Boolean(node.citation) !== orig.citation ||
+    Boolean(node.copyeditOnly) !== orig.copyeditOnly
+  );
+}
+
+function restoreInspectorNode(node: StoryNode): void {
+  const orig = state.inspectorOrigNode;
+  if (!orig || state.inspectorNodeId !== node.id) return;
+  node.title = orig.title;
+  node.body = orig.body;
+  node.url = orig.url || undefined;
+  node.timelineId = orig.timelineId;
+  node.clusterId = orig.clusterId || undefined;
+  node.citation = orig.citation;
+  node.copyeditOnly = orig.copyeditOnly;
+}
+
+export function requestCloseInspector(): boolean {
+  if (state.activeDrawer !== 'inspector' || !state.selectedNodeId) return false;
+  const node = state.story.nodes.find((n) => n.id === state.selectedNodeId);
+  if (!node) {
+    state.activeDrawer = 'none';
+    state.inspectorNodeId = null;
+    state.inspectorOrigNode = null;
+    state.inspectorConfirmClose = false;
+    renderDrawer();
+    return true;
+  }
+  const isDraftNew = node.id === state.draftNewNodeId;
+  if (isDraftNew) {
+    uiHooks.resolveDraftNewNode(true);
+    state.activeDrawer = 'none';
+    state.inspectorNodeId = null;
+    state.inspectorOrigNode = null;
+    state.inspectorConfirmClose = false;
+    uiHooks.renderAll();
+    return true;
+  }
+  if (isInspectorNodeDirty(node)) {
+    state.inspectorConfirmClose = true;
+    renderDrawer();
+    return true;
+  }
+  state.activeDrawer = 'none';
+  state.inspectorNodeId = null;
+  state.inspectorOrigNode = null;
+  state.inspectorConfirmClose = false;
+  renderDrawer();
+  return true;
+}
 
 export function renderDrawer(): void {
   hideTooltip();
@@ -766,7 +828,14 @@ export function renderDrawer(): void {
   if (state.activeDrawer === 'inspector') {
     if (state.selectedNodeId) {
       const node = state.story.nodes.find((n) => n.id === state.selectedNodeId);
-      if (!node) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
+      if (!node) {
+        state.activeDrawer = 'none';
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
+        host.innerHTML = '';
+        return;
+      }
       void loadPreviewForNode(node);
       if (node.kind === 'voice') {
         void uiHooks.ensureVoiceDevicesLoaded();
@@ -774,24 +843,38 @@ export function renderDrawer(): void {
       const previewUri = node.assetRelPath ? getPreviewCache(`${state.story.folderPath}:${node.assetRelPath}`) : undefined;
       const isUnreviewed = Boolean(node.tags?.includes('unreviewed'));
       const isDraftNew = node.id === state.draftNewNodeId;
-      const origSnapshot = !isDraftNew ? JSON.stringify({
-        title: node.title,
-        body: node.body || '',
-        url: node.url || '',
-        timelineId: node.timelineId || '',
-        timelineT: Math.round(node.timelineT || 0),
-        clusterId: node.clusterId || '',
-        citation: Boolean(node.citation),
-        copyeditOnly: Boolean(node.copyeditOnly),
-      }) : '';
+      const { timelineId: resolvedTimelineId, clusterId: resolvedClusterId } = resolveInspectorDropdowns(
+        node,
+        state.story.timelines,
+        state.story.clusters,
+      );
+
+      if (state.inspectorNodeId !== node.id) {
+        state.inspectorNodeId = node.id;
+        state.inspectorConfirmClose = false;
+        state.inspectorBodyMode = (isDraftNew || !(node.body || '').trim()) ? 'edit' : 'read';
+        state.inspectorOrigNode = !isDraftNew ? {
+          title: node.title,
+          body: node.body || '',
+          url: node.url || '',
+          timelineId: resolvedTimelineId,
+          clusterId: resolvedClusterId,
+          citation: Boolean(node.citation),
+          copyeditOnly: Boolean(node.copyeditOnly),
+        } : null;
+      }
+
+      const contentLabel = contentLabelForNodeKind(node.kind);
+      const isDirty = !isDraftNew && isInspectorNodeDirty(node);
+      const renderedBodyHtml = renderSafeMarkdown(node.body || '');
 
       host.innerHTML = `
-        <div class="inline-drawer drawer-right">
+        <div class="inline-drawer drawer-right drawer-inspector">
           <div class="drawer-header">
             <span>${isDraftNew ? 'New Note' : `Inspect ${escapeHtml(node.kind.toUpperCase())}`}</span>
-            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+            <button class="icon-btn" id="drawer-close" aria-label="Close inspector" data-kit-tooltip="Close" data-kit-kbd="Esc">${icons.close(14)}</button>
           </div>
-          <div class="drawer-body">
+          <div class="drawer-body inspector-body">
             ${isUnreviewed ? `
               <div class="review-banner">
                 <strong>Agent research finding — needs review</strong>
@@ -811,7 +894,7 @@ export function renderDrawer(): void {
                 <div class="voice-recorder-box">
                   <div class="row" style="gap:6px">
                     <select id="ins-voice-mic" class="input" style="flex:1" ${!state.recorder.available || state.recorder.recording ? 'disabled' : ''}>${micOpts}</select>
-                    <button class="icon-btn" id="ins-voice-refresh-mics" title="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(13)}</button>
+                    <button class="icon-btn" id="ins-voice-refresh-mics" data-kit-tooltip="Refresh microphone list" aria-label="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(13)}</button>
                   </div>
                   <button class="${isRecThis ? 'btn-danger' : 'btn-voice-record'}" id="ins-voice-record" ${!state.recorder.available || isRecOther ? 'disabled' : ''}>
                     ${isRecThis ? icons.stop(14) : icons.mic(14)}
@@ -828,31 +911,43 @@ export function renderDrawer(): void {
               </div>
             ` : ''}
             <div class="field">
-              <label>Title</label>
+              <label for="ins-title">Title</label>
               <input id="ins-title" type="text" value="${escapeHtml(node.title)}"/>
             </div>
             ${(node.kind === 'url' || node.url) ? `
               <div class="field">
-                <label>URL</label>
+                <label for="ins-url">URL</label>
                 <div class="row">
                   <input id="ins-url" type="url" value="${escapeHtml(node.url || '')}"/>
-                  ${node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks ? `<button class="btn-secondary" id="ins-open-url" title="Open URL in browser">${icons.externalLink(14)}</button>` : ''}
+                  ${node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks ? `<button class="btn-secondary" id="ins-open-url" data-kit-tooltip="Open URL in browser" aria-label="Open URL in browser">${icons.externalLink(14)}</button>` : ''}
                 </div>
               </div>
             ` : ''}
-            <div class="field">
-              <label>${node.kind === 'version' ? 'Extraction & Reuse Notes (for Materialise)' : node.kind === 'research' ? 'Research Focus / Prompt' : node.kind === 'image' ? 'Image / Diagram Prompt or Caption' : node.kind === 'task' ? 'Task Instructions for Agent' : 'Notes / Caption'}</label>
-              <textarea id="ins-body" placeholder="${node.kind === 'version' ? 'e.g. Extract 1st paragraph, use the 2nd table, or keep the opening hook only…' : node.kind === 'task' ? 'e.g. Summarise this cluster and replace them with one card, or split this beat into 3 cards…' : 'Story beat, diagram prompt, research focus, or context for Host AI…'}">${escapeHtml(node.body || '')}</textarea>
+            <div class="field inspector-content-field">
+              <div class="row-between inspector-content-header">
+                <label for="ins-body">${escapeHtml(contentLabel)}</label>
+                <div class="seg-toggle" role="tablist" aria-label="${escapeHtml(contentLabel)} view mode">
+                  <button type="button" class="seg-btn ${state.inspectorBodyMode === 'read' ? 'active' : ''}" id="ins-mode-read" role="tab" aria-selected="${state.inspectorBodyMode === 'read' ? 'true' : 'false'}">Read</button>
+                  <button type="button" class="seg-btn ${state.inspectorBodyMode === 'edit' ? 'active' : ''}" id="ins-mode-edit" role="tab" aria-selected="${state.inspectorBodyMode === 'edit' ? 'true' : 'false'}">Edit</button>
+                </div>
+              </div>
+              ${state.inspectorBodyMode === 'read' ? `
+                <div id="ins-body-preview" class="md-preview" tabindex="0" aria-label="${escapeHtml(contentLabel)} preview">
+                  ${renderedBodyHtml || '<p class="md-preview-empty">Click to add content…</p>'}
+                </div>
+              ` : `
+                <textarea id="ins-body" class="ins-body-hero" placeholder="${node.kind === 'version' ? 'e.g. Extract 1st paragraph, use the 2nd table, or keep the opening hook only…' : node.kind === 'task' ? 'e.g. Summarise this cluster and replace them with one card, or split this beat into 3 cards…' : 'Write content in Markdown…'}">${escapeHtml(node.body || '')}</textarea>
+              `}
             </div>
             ${node.kind === 'note' ? `
-              <div class="note-flags">
-                <label class="flag-toggle">
+              <div class="note-flags-inline">
+                <label class="flag-chip" data-kit-tooltip="Preserve the full quote verbatim when materialising.">
                   <input id="ins-citation" type="checkbox" ${node.citation ? 'checked' : ''}/>
-                  <span><strong>Citation</strong><span class="flag-toggle-hint">Preserve the full quote verbatim when materialising.</span></span>
+                  <span>Citation</span>
                 </label>
-                <label class="flag-toggle">
+                <label class="flag-chip" data-kit-tooltip="Fix typos and grammar without changing tone or voice.">
                   <input id="ins-copyedit-only" type="checkbox" ${node.copyeditOnly ? 'checked' : ''}/>
-                  <span><strong>Copyedit only</strong><span class="flag-toggle-hint">Take at face value; fix typos and grammar without changing tone or voice.</span></span>
+                  <span>Copyedit only</span>
                 </label>
               </div>
             ` : ''}
@@ -876,97 +971,117 @@ export function renderDrawer(): void {
             ${node.kind === 'image' ? `
               <div class="row">
                 <button class="btn-primary" id="ins-run-illustrate" style="flex:1">${icons.illustrate(14)}<span>${node.assetRelPath ? 'Regenerate' : 'Generate'} (Host AI)</span></button>
-                <button class="btn-secondary" id="ins-attach-ill-img" title="Attach or replace image file">${icons.image(14)}<span>${node.assetRelPath ? 'Replace' : 'Attach'}</span></button>
+                <button class="btn-secondary" id="ins-attach-ill-img" data-kit-tooltip="Attach or replace image file">${icons.image(14)}<span>${node.assetRelPath ? 'Replace' : 'Attach'}</span></button>
               </div>
             ` : ''}
-            <div class="field">
-              <label>Timeline Anchor</label>
-              <select id="ins-timeline">
-                <option value="">Floating (unattached)</option>
-                ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${node.timelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
-              </select>
-            </div>
-            ${node.timelineId ? `
+            <div class="inspector-meta-grid">
               <div class="field">
-                <label>Timeline Position (${Math.round(node.timelineT)}%)</label>
-                <input id="ins-t" type="range" min="0" max="100" value="${Math.round(node.timelineT)}"/>
+                <label for="ins-timeline">Timeline Anchor</label>
+                <select id="ins-timeline">
+                  <option value="" ${resolvedTimelineId === '' ? 'selected' : ''}>Floating (unattached)</option>
+                  ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${resolvedTimelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
+                </select>
               </div>
-            ` : ''}
-            <div class="field">
-              <label>Cluster</label>
-              <select id="ins-cluster">
-                <option value="">None</option>
-                ${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}" ${node.clusterId === cl.id ? 'selected' : ''}>${escapeHtml(cl.title)}</option>`).join('')}
-              </select>
+              <div class="field">
+                <label for="ins-cluster">Cluster</label>
+                <select id="ins-cluster">
+                  <option value="" ${resolvedClusterId === '' ? 'selected' : ''}>None</option>
+                  ${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}" ${resolvedClusterId === cl.id ? 'selected' : ''}>${escapeHtml(cl.title)}</option>`).join('')}
+                </select>
+              </div>
             </div>
             ${node.assetRelPath ? `<div class="path-text">Asset: ${formatPathHtml(node.assetRelPath)}</div>` : ''}
+          </div>
+          ${state.inspectorConfirmClose ? `
+            <div class="inspector-dirty-bar" role="alert">
+              <span>Unsaved changes</span>
+              <div class="row" style="gap:6px">
+                <button type="button" class="btn-secondary" id="ins-keep-editing" style="padding:4px 9px;font-size:11.5px">Keep editing</button>
+                <button type="button" class="btn-danger" id="ins-discard-changes" style="padding:4px 9px;font-size:11.5px">Discard</button>
+              </div>
+            </div>
+          ` : ''}
+          <div class="drawer-footer">
             ${isDraftNew ? `
-              <div class="row">
-                <button class="btn-primary" id="ins-save-draft" style="flex:1">${icons.plus(14)}<span>Add</span></button>
-                <button class="btn-secondary" id="ins-cancel-draft">Cancel</button>
-              </div>
+              <span></span>
+              <button class="btn-primary" id="ins-save-draft">${icons.plus(14)}<span>Add</span></button>
             ` : `
-              <div class="row" style="margin-bottom:6px">
-                <button class="btn-primary" id="ins-save-existing" style="flex:1" disabled>${icons.check(14)}<span>Save</span></button>
-                <button class="btn-secondary" id="ins-cancel-existing">Cancel</button>
-              </div>
-              <div class="row-between">
-                <button class="btn-secondary" id="ins-connect">${icons.connect(14)}<span>Connect From Here</span></button>
-                <button class="btn-danger" id="ins-delete">${icons.trash(14)}<span>Delete</span></button>
-              </div>
+              <button class="btn-danger" id="ins-delete">${icons.trash(14)}<span>Delete</span></button>
+              <button class="btn-primary" id="ins-save-existing" ${isDirty ? '' : 'disabled'}>${icons.check(14)}<span>Save</span></button>
             `}
           </div>
         </div>
       `;
+
+      // Explicitly enforce exact <select> values after mount.
+      const timelineSel = document.getElementById('ins-timeline') as HTMLSelectElement | null;
+      if (timelineSel) timelineSel.value = resolvedTimelineId;
+      const clusterSel = document.getElementById('ins-cluster') as HTMLSelectElement | null;
+      if (clusterSel) clusterSel.value = resolvedClusterId;
+
+      const syncDirtyBtn = () => {
+        const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
+        if (!saveBtn || isDraftNew) return;
+        saveBtn.disabled = !isInspectorNodeDirty(node);
+      };
+
       document.getElementById('drawer-close')?.addEventListener('click', () => {
-        if (isDraftNew) {
-          uiHooks.resolveDraftNewNode(true);
-          state.activeDrawer = 'none';
-          renderDrawer();
-          return;
-        }
-        state.activeDrawer = 'none';
+        requestCloseInspector();
+      });
+      document.getElementById('ins-keep-editing')?.addEventListener('click', () => {
+        state.inspectorConfirmClose = false;
         renderDrawer();
       });
-      document.getElementById('ins-cancel-draft')?.addEventListener('click', () => {
-        uiHooks.cancelDraftNewNode(true);
+      document.getElementById('ins-discard-changes')?.addEventListener('click', () => {
+        restoreInspectorNode(node);
+        state.activeDrawer = 'none';
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
+        uiHooks.renderAll();
+      });
+      document.getElementById('ins-mode-read')?.addEventListener('click', () => {
+        if (state.inspectorBodyMode === 'read') return;
+        state.inspectorBodyMode = 'read';
+        renderDrawer();
+      });
+      document.getElementById('ins-mode-edit')?.addEventListener('click', () => {
+        if (state.inspectorBodyMode === 'edit') return;
+        state.inspectorBodyMode = 'edit';
+        renderDrawer();
+        const ta = document.getElementById('ins-body') as HTMLTextAreaElement | null;
+        ta?.focus();
+      });
+      document.getElementById('ins-body-preview')?.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('a')) return;
+        const sel = window.getSelection?.();
+        if (sel && sel.toString().length > 0) return;
+        state.inspectorBodyMode = 'edit';
+        renderDrawer();
+        const ta = document.getElementById('ins-body') as HTMLTextAreaElement | null;
+        ta?.focus();
       });
       document.getElementById('ins-save-draft')?.addEventListener('click', () => {
         uiHooks.commitDraftNewNode();
         state.activeDrawer = 'none';
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
         uiHooks.renderAll();
       });
       if (!isDraftNew) {
         const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
-        const syncDirty = () => {
-          if (!saveBtn) return;
-          const cur = JSON.stringify({
-            title: node.title,
-            body: node.body || '',
-            url: node.url || '',
-            timelineId: node.timelineId || '',
-            timelineT: Math.round(node.timelineT || 0),
-            clusterId: node.clusterId || '',
-            citation: Boolean(node.citation),
-            copyeditOnly: Boolean(node.copyeditOnly),
-          });
-          saveBtn.disabled = cur === origSnapshot;
-        };
-        ['ins-title', 'ins-body', 'ins-url', 'ins-timeline', 'ins-t', 'ins-cluster', 'ins-citation', 'ins-copyedit-only'].forEach((id) => {
-          const el = document.getElementById(id);
-          el?.addEventListener('input', syncDirty);
-          el?.addEventListener('change', syncDirty);
-        });
         saveBtn?.addEventListener('click', () => {
+          pushUndo();
           if (node.url) node.url = normalizeUrl(node.url);
           uiHooks.persistStory(true);
           state.activeDrawer = 'none';
+          state.inspectorNodeId = null;
+          state.inspectorOrigNode = null;
+          state.inspectorConfirmClose = false;
           uiHooks.renderAll();
           showStatus(`Saved "${node.title}".`, 1800);
-        });
-        document.getElementById('ins-cancel-existing')?.addEventListener('click', () => {
-          state.activeDrawer = 'none';
-          renderDrawer();
         });
       }
       document.getElementById('ins-approve')?.addEventListener('click', () => {
@@ -984,6 +1099,9 @@ export function renderDrawer(): void {
         state.story.edges = state.story.edges.filter((e) => e.sourceId !== node.id && e.targetId !== node.id);
         state.selectedNodeId = null;
         state.activeDrawer = 'none';
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
         uiHooks.persistStory(true);
         uiHooks.renderAll();
       };
@@ -1021,26 +1139,30 @@ export function renderDrawer(): void {
       });
       document.getElementById('ins-title')?.addEventListener('input', (e) => {
         node.title = (e.target as HTMLInputElement).value;
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
           uiHooks.renderCanvasOnly();
           return;
         }
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory();
+        syncDirtyBtn();
       });
       document.getElementById('ins-title')?.addEventListener('keydown', (e) => {
         if (isDraftNew && e.key === 'Enter') {
           e.preventDefault();
           uiHooks.resolveDraftNewNode(false);
           state.activeDrawer = 'none';
+          state.inspectorNodeId = null;
+          state.inspectorOrigNode = null;
           uiHooks.renderAll();
         }
       });
       document.getElementById('ins-url')?.addEventListener('input', (e) => {
         node.url = (e.target as HTMLInputElement).value;
+        state.inspectorConfirmClose = false;
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory();
+        syncDirtyBtn();
       });
       document.getElementById('ins-open-url')?.addEventListener('click', () => {
         if (node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks) {
@@ -1051,86 +1173,68 @@ export function renderDrawer(): void {
         if (!node.versionId) return;
         state.activeDrawer = 'versions';
         state.selectedVersionId = node.versionId;
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
         renderDrawer();
         void loadVersionsList(false).then(() => loadVersionDetail(node.versionId!));
       });
       document.getElementById('ins-body')?.addEventListener('input', (e) => {
         node.body = (e.target as HTMLTextAreaElement).value;
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
           uiHooks.renderCanvasOnly();
           return;
         }
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory();
+        syncDirtyBtn();
       });
       document.getElementById('ins-citation')?.addEventListener('change', (e) => {
         const checked = (e.target as HTMLInputElement).checked;
+        node.citation = checked;
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
-          node.citation = checked;
           uiHooks.renderCanvasOnly();
           return;
         }
-        pushUndo();
-        node.citation = checked;
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory(true);
+        syncDirtyBtn();
       });
       document.getElementById('ins-copyedit-only')?.addEventListener('change', (e) => {
         const checked = (e.target as HTMLInputElement).checked;
+        node.copyeditOnly = checked;
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
-          node.copyeditOnly = checked;
           uiHooks.renderCanvasOnly();
           return;
         }
-        pushUndo();
-        node.copyeditOnly = checked;
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory(true);
+        syncDirtyBtn();
       });
       document.getElementById('ins-timeline')?.addEventListener('change', (e) => {
-        if (isDraftNew) {
-          state.draftNewNodeDirty = true;
-          node.timelineId = (e.target as HTMLSelectElement).value;
-          uiHooks.renderAll();
-          return;
-        }
-        pushUndo();
         node.timelineId = (e.target as HTMLSelectElement).value;
-        uiHooks.renderAll();
-        uiHooks.persistStory(true);
-      });
-      document.getElementById('ins-t')?.addEventListener('input', (e) => {
-        node.timelineT = Number((e.target as HTMLInputElement).value);
-        node.x = SPINE_X0 + (node.timelineT / 100) * spineWidth(state.story);
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
           uiHooks.renderCanvasOnly();
           return;
         }
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory();
+        syncDirtyBtn();
       });
       document.getElementById('ins-cluster')?.addEventListener('change', (e) => {
+        node.clusterId = (e.target as HTMLSelectElement).value;
+        state.inspectorConfirmClose = false;
         if (isDraftNew) {
           state.draftNewNodeDirty = true;
-          node.clusterId = (e.target as HTMLSelectElement).value;
           uiHooks.renderCanvasOnly();
           return;
         }
-        pushUndo();
-        node.clusterId = (e.target as HTMLSelectElement).value;
         uiHooks.renderCanvasOnly();
-        uiHooks.persistStory(true);
-      });
-      document.getElementById('ins-connect')?.addEventListener('click', () => {
-        state.branchMode = false;
-        state.connectMode = true;
-        state.connectFromId = node.id;
-        state.activeDrawer = 'none';
-        uiHooks.renderAll();
+        syncDirtyBtn();
       });
       return;
     }

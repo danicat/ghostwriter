@@ -122,6 +122,18 @@ export const state = {
   redoStack: [] as Story[],
 
   activeDrawer: 'none' as DrawerKind,
+  inspectorNodeId: null as string | null,
+  inspectorBodyMode: 'read' as 'read' | 'edit',
+  inspectorOrigNode: null as {
+    title: string;
+    body: string;
+    url: string;
+    timelineId: string;
+    clusterId: string;
+    citation: boolean;
+    copyeditOnly: boolean;
+  } | null,
+  inspectorConfirmClose: false,
   pickerMode: 'file' as PickerMode,
   pickerReturnDrawer: 'none' as DrawerKind,
   pickerTargetId: '',
