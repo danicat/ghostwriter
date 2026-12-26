@@ -16,8 +16,7 @@
 
 import { App } from '@modelcontextprotocol/ext-apps';
 import {
-  applyHostContext,
-  applyTheme,
+  applyThemePreference,
   createToastRegion,
   dismissKitTooltips,
   formatPathWithSlashBreaks,
@@ -249,7 +248,10 @@ export function pushUndo(): void {
 
 export function ensureToastRegion(): ToastRegionHandle {
   if (!state.toastRegion) {
-    state.toastRegion = createToastRegion({ ariaLabel: 'Ghostwriter notifications' });
+    state.toastRegion = createToastRegion({
+      ariaLabel: 'Ghostwriter notifications',
+      bottomOffsetPx: 68,
+    });
   }
   return state.toastRegion;
 }
@@ -284,45 +286,14 @@ export function updateStatusBanner(): void {
 }
 
 /**
- * Remove host-injected inline CSS theme variables (`--color-*`) from `:root`
- * so explicit Light or Dark overrides are never overwritten by an opposite-theme host.
- */
-export function clearHostInlineThemeVars(rootEl: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null): void {
-  if (!rootEl) return;
-  const toRemove: string[] = [];
-  for (let i = 0; i < rootEl.style.length; i++) {
-    const prop = rootEl.style.item(i);
-    if (prop && prop.startsWith('--color-')) {
-      toRemove.push(prop);
-    }
-  }
-  for (const prop of toRemove) {
-    rootEl.style.removeProperty(prop);
-  }
-}
-
-/**
  * Apply the user's effective Theme preference (`system` | `light` | `dark`).
- * Host CSS variables are applied ONLY in `system` mode; explicit `light` or
- * `dark` overrides strip any prior host inline `--color-*` tokens.
+ * Delegates directly to `@danicat/mcp-app-kit-ui`'s `applyThemePreference`,
+ * which applies host CSS tokens strictly in `system` mode and strips any prior
+ * host inline `--color-*` tokens and host font CSS under explicit `light`/`dark`.
  */
 export function applyEffectiveTheme(): void {
   const pref = state.preferences.theme || 'system';
-  if (pref === 'light' || pref === 'dark') {
-    clearHostInlineThemeVars();
-    applyTheme(pref);
-    return;
-  }
-  if (state.lastHostContext) {
-    applyHostContext(state.lastHostContext);
-    return;
-  }
-  clearHostInlineThemeVars();
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  } else {
-    applyTheme('light');
-  }
+  applyThemePreference(pref, { hostContext: state.lastHostContext });
 }
 
 export async function callTool<T = any>(name: string, args: Record<string, any> = {}): Promise<T> {

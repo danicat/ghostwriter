@@ -3,7 +3,7 @@ module github.com/danicat/ghostwriter
 go 1.26
 
 require (
-	github.com/danicat/mcp-app-kit v0.3.2
+	github.com/danicat/mcp-app-kit v0.3.6
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 )
 

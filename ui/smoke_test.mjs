@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runSmokeChecks } from '@danicat/mcp-app-kit-ui/smoke';
+import { runContrastAudit, runSmokeChecks } from '@danicat/mcp-app-kit-ui/smoke';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.resolve(__dirname, '../internal/mcpserver/app.html');
@@ -97,4 +97,242 @@ test('Ghostwriter UI bundle passes mcp-app-kit smoke checks', async () => {
     true,
     `Smoke checks failed:\n${JSON.stringify(report, null, 2)}`,
   );
+});
+
+test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light, Dark, and opposite-theme hosts', async () => {
+  const screenshotsDir = process.env.SCREENSHOTS_DIR || undefined;
+  const mockStory = {
+    version: 1,
+    revision: 6,
+    id: 'st-contrast',
+    title: 'The Clockwork Lighthouse',
+    slug: 'the-clockwork-lighthouse',
+    folderPath: '/tmp/the-clockwork-lighthouse.ghostwriter',
+    updatedAt: '2026-12-26T05:10:00Z',
+    timelines: [
+      {
+        id: 'main',
+        title: 'Sacred Timeline',
+        forkT: 0,
+        offsetY: 0,
+        color: '#FDBA74',
+        narrative: 'A keeper rebuilds the coastal beacon before the winter storm.',
+      },
+    ],
+    nodes: [
+      {
+        id: 'n1',
+        kind: 'note',
+        title: 'Opening Storm',
+        body: 'Lantern glass rattles as the tide rises.',
+        timelineId: 'main',
+        timelineT: 20,
+        x: 260,
+        y: 190,
+        createdAt: '2026-12-26T05:00:00Z',
+      },
+      {
+        id: 'n2',
+        kind: 'version',
+        versionId: 'v001',
+        title: 'Version v001 (blog post)',
+        body: 'Extract 1st paragraph and keep the storm opening hook only.',
+        timelineId: 'main',
+        timelineT: 60,
+        x: 560,
+        y: 190,
+        createdAt: '2026-12-26T05:05:00Z',
+      },
+    ],
+    edges: [],
+    clusters: [],
+  };
+
+  const mockVersions = [
+    {
+      meta: {
+        id: 'v002',
+        kind: 'materialise',
+        createdAt: '2026-12-26T05:12:00Z',
+        updatedAt: '2026-12-26T05:13:00Z',
+        storyRevision: 6,
+        storyTitle: 'The Clockwork Lighthouse',
+        targetFormat: 'blog_post',
+        verdict: 'accepted',
+        reviewNotes: 'Strong pacing in the gear-jam scene.',
+        nodeCount: 2,
+        timelineCount: 1,
+        edgeCount: 0,
+        clusterCount: 0,
+        hasStoryIR: true,
+        hasDraft: true,
+      },
+      story: mockStory,
+      story_ir: '# Story IR (v002)\n- Beat 1: Opening Storm',
+      draft: '# The Clockwork Lighthouse\n\nBy November the harbor fog arrived early.',
+      has_manifest: true,
+    },
+    {
+      meta: {
+        id: 'v001',
+        kind: 'materialise',
+        createdAt: '2026-12-26T05:08:00Z',
+        updatedAt: '2026-12-26T05:09:00Z',
+        storyRevision: 4,
+        storyTitle: 'The Clockwork Lighthouse',
+        targetFormat: 'blog_post',
+        verdict: 'partial',
+        reviewNotes: 'Opening paragraph is sharp; reuse the storm hook.',
+        nodeCount: 2,
+        timelineCount: 1,
+        edgeCount: 0,
+        clusterCount: 0,
+        hasStoryIR: true,
+        hasDraft: true,
+      },
+      story: mockStory,
+      story_ir: '# Story IR (v001)\n- Beat 1: Opening Storm',
+      draft: '# Rebuilding the Lighthouse\n\nEvery winter storm tests old machinery.',
+      has_manifest: true,
+    },
+  ];
+
+  const defaultPrefs = {
+    defaultFormat: 'blog_post',
+    snapToTimeline: true,
+    showGrid: true,
+    toolbarLayout: 'scroll',
+    theme: 'system',
+  };
+  let currentPrefs = { ...defaultPrefs };
+
+  const applyAppThemeScript = `
+    if (appTheme !== 'system') {
+      const btn = document.getElementById('btn-settings');
+      if (btn) btn.click();
+      await new Promise((r) => setTimeout(r, 90));
+      const findEl = (root, id) => {
+        const direct = root.getElementById ? root.getElementById(id) : root.querySelector('#' + id);
+        if (direct) return direct;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) {
+            const nested = findEl(el.shadowRoot, id);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      };
+      const sel = findEl(document, 'pref-theme');
+      if (sel) {
+        sel.value = appTheme;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 70));
+      const findQuery = (root, selStr) => {
+        const direct = root.querySelector(selStr);
+        if (direct) return direct;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) {
+            const nested = findQuery(el.shadowRoot, selStr);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      };
+      const closeBtn = findQuery(document, 'dialog[open] .kit-dialog-close, dialog[open] button[aria-label="Close"]');
+      if (closeBtn) closeBtn.click();
+      else {
+        const dlg = findQuery(document, 'dialog[open]');
+        if (dlg && typeof dlg.close === 'function') dlg.close();
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  `;
+
+  const report = await runContrastAudit({
+    htmlPath,
+    requireBrowser: true,
+    viewport: { width: 520, height: 820 },
+    screenshotsDir,
+    screenshotPrefix: 'ghostwriter-contrast',
+    applyAppThemeScript,
+    mockHost: {
+      toolHandlers: {
+        app_bootstrap: () => {
+          currentPrefs = { ...defaultPrefs };
+          return {
+            story: mockStory,
+            stories: [
+              {
+                id: mockStory.id,
+                title: mockStory.title,
+                slug: mockStory.slug,
+                folderPath: mockStory.folderPath,
+                nodeCount: mockStory.nodes.length,
+                updatedAt: mockStory.updatedAt,
+                scope: 'workspace',
+              },
+            ],
+            workspaceDir: '/tmp/project',
+            workspaceBound: true,
+            isScratch: false,
+            workspaceInfo: { scopeKey: 'contrast', label: 'ghostwriter' },
+            preferences: currentPrefs,
+            recorder: { available: true, backend: 'ffmpeg', detail: 'ffmpeg ready', recording: false },
+          };
+        },
+        app_sync_story: () => ({ changed: false }),
+        app_record_status: () => ({
+          recorder: { available: true, backend: 'ffmpeg', detail: 'ffmpeg ready', recording: false },
+        }),
+        app_get_settings: () => ({
+          preferences: currentPrefs,
+          settings: {
+            workspace_bound: true,
+            defaults: currentPrefs,
+            global: currentPrefs,
+            workspace: {},
+            overrides: [],
+          },
+        }),
+        app_save_settings: (args) => {
+          currentPrefs = { ...currentPrefs, ...(args.patch || {}) };
+          return {
+            preferences: currentPrefs,
+            settings: {
+              workspace_bound: true,
+              defaults: currentPrefs,
+              global: currentPrefs,
+              workspace: {},
+              overrides: [],
+            },
+          };
+        },
+        story_versions: (args) => {
+          if (args.action === 'list') {
+            return { versions: mockVersions.map((v) => v.meta), count: mockVersions.length };
+          }
+          const found = mockVersions.find((v) => v.meta.id === args.version_id) || mockVersions[0];
+          return found;
+        },
+      },
+    },
+    scenarios: [
+      { name: 'canvas-light', hostTheme: 'light', appTheme: 'system' },
+      { name: 'canvas-dark', hostTheme: 'dark', appTheme: 'system' },
+      { name: 'canvas-dark-in-light-host', hostTheme: 'light', appTheme: 'dark' },
+      { name: 'canvas-light-in-dark-host', hostTheme: 'dark', appTheme: 'light' },
+      { name: 'versions-light', hostTheme: 'light', appTheme: 'system', clicks: ['#btn-versions'] },
+      { name: 'versions-dark', hostTheme: 'dark', appTheme: 'system', clicks: ['#btn-versions'] },
+      { name: 'versions-dark-in-light-host', hostTheme: 'light', appTheme: 'dark', clicks: ['#btn-versions'] },
+      { name: 'settings-dark-in-light-host', hostTheme: 'light', appTheme: 'dark', clicks: ['#btn-settings'], expectOpenDialog: true },
+    ],
+  });
+
+  assert.equal(
+    report.ok,
+    true,
+    `Fail-closed contrast audit found ${report.violations.length} violation(s):\n${JSON.stringify(report.violations, null, 2)}`,
+  );
+  assert.ok(report.checkedElements > 0, 'Expected contrast audit to inspect real rendered elements');
 });

@@ -24,7 +24,7 @@
   --ui-surface-highest: #ffffff;
   --ui-text: var(--color-text-primary, #18181b);
   --ui-text-muted: var(--color-text-secondary, #52525b);
-  --ui-border: var(--color-border-primary, #e4e4e7);
+  --ui-border: var(--color-border-primary, #78869c);
   --ui-border-subtle: var(--color-border-secondary, #f1f5f9);
   --ui-accent: #4A355E;
   --ui-accent-fg: #FFFBF5;
@@ -52,6 +52,7 @@
   --ui-dot: rgba(253, 186, 116, 0.16);
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #0f172a;
+  --ui-danger: #f87171;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -70,6 +71,7 @@
     --ui-dot: rgba(253, 186, 116, 0.16);
     --ui-tooltip-bg: #f8fafc;
     --ui-tooltip-fg: #0f172a;
+    --ui-danger: #f87171;
   }
 }
 
