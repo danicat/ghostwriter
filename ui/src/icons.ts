@@ -115,6 +115,7 @@ export function kindIcon(kind: string, size = 14): string {
     case 'file': return icons.file(size);
     case 'research': return icons.search(size);
     case 'task': return icons.task(size);
+    case 'version': return icons.history(size);
     default: return icons.note(size);
   }
 }

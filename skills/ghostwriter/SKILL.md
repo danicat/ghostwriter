@@ -23,7 +23,7 @@ Ghostwriter owns storytelling, unrestricted messy multimodal capture, Sacred Tim
 - **Open, discover & manage stories**: `open_ghostwriter`, `list_stories`, `create_story`, `save_story_copy`, `get_story_graph`, `update_story_meta`, `list_skills`, `prepare_materialise`
 - **Version snapshots & reviews**: `story_versions` (`action: "list" | "get" | "save_output" | "review" | "restore" | "delete"`) — browse immutable `<story_dir>/versions/vNNN/` timeline snapshots, attach Phase 1 Story IR and Phase 2 drafts, set verdicts (`accepted` / `partial` / `rejected`) + review notes, restore a timeline (auto-saving a pre-restore safety snapshot), or delete unwanted versions.
 - **Settings**: `get_settings`, `update_settings` (non-secret two-tier General + This Workspace preferences including `theme: "system" | "light" | "dark"`)
-- **Nodes**: `add_story_node`, `update_story_node`, `delete_story_node`
+- **Nodes**: `add_story_node` (supports `kind: "version"` + `version_id: "vNNN"` to place any saved version onto the Sacred Timeline with extraction/reuse notes in `body`), `update_story_node`, `delete_story_node`
 - **Timelines & branches**: `add_story_branch`, `update_story_timeline` (including `clear_hero: true` to remove a cover/hero image), `delete_story_branch`
 - **Edges**: `connect_story_nodes`, `update_story_edge`, `delete_story_edge`
 - **Clusters**: `add_story_cluster`, `update_story_cluster`, `delete_story_cluster`
@@ -53,9 +53,10 @@ Every write increments `story.revision` so the open canvas refreshes live automa
 Never run Materialise as one flat pass that loads raw canvas dumps, assets, and every skill into the same context window. Execute **3 isolated phases** using `run_workflow` or separate subagents (`invoke_subagent`) so raw spec dumps never contaminate the prose writer's context:
 
 #### Phase 1: Distill -> Story IR (Isolated Context)
-- **Inputs**: `materialise.json`, every local file in `assets[]` (voice notes, images, videos, PDFs, attached docs), and **only** domain/reference skills (load zero voice, SEO, or lint skills in Phase 1).
+- **Inputs**: `materialise.json`, every local file in `assets[]` (voice notes, images, videos, PDFs, attached docs, and linked `versionReferences[].draftPath`), and **only** domain/reference skills (load zero voice, SEO, or lint skills in Phase 1).
 - **Tasks**:
   - Process any batched `pendingTasks[]` first (updating the canvas and marking executed tasks `tags: ["task-done"]` when they request graph edits).
+  - Process any `versionReferences[]` placed on the Sacred Timeline: read each entry's linked `draftPath` (`versions/vNNN/draft.md`) and follow that node's `instructions` (`body`, e.g. *"extract 1st paragraph"*, *"use the 2nd table"*, *"keep the opening hook only"*) to distill only the requested passages or structures into Story IR at that node's timeline position.
   - Never police what the user dropped onto canvas notes.
   - Anchor the narrative around each timeline's `narrative`, follow `timelines[]` sorted by `timelineT` (note that timeline-anchored cluster members inherit their cluster's `timelineId`/`timelineT`), weave branches at `forkT`/`mergeT`, and honor edges (`node`/`cluster` links and dashed callback `arc` edges).
   - Preserve editorial locks losslessly:

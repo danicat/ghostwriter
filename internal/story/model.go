@@ -31,6 +31,7 @@ const (
 	KindURL          NodeKind = "url"
 	KindResearch NodeKind = "research"
 	KindTask     NodeKind = "task"
+	KindVersion  NodeKind = "version"
 )
 
 // SkillBindings maps installed Agent Skills to lifecycle hooks and card types.
@@ -121,6 +122,7 @@ type Node struct {
 	Title        string   `json:"title"`
 	Body         string   `json:"body,omitempty"`
 	URL          string   `json:"url,omitempty"`
+	VersionID    string   `json:"versionId,omitempty"`
 	AssetRelPath string   `json:"assetRelPath,omitempty"`
 	AssetAbsPath string   `json:"assetAbsPath,omitempty"`
 	MimeType     string   `json:"mimeType,omitempty"`
@@ -228,26 +230,44 @@ type AssetRef struct {
 	MimeType string   `json:"mimeType,omitempty"`
 }
 
+// VersionReference links a version node on the Sacred Timeline to its immutable snapshot
+// and carries the user's extraction/reuse notes into Phase 1 (Distill -> Story IR).
+type VersionReference struct {
+	NodeID       string         `json:"nodeId"`
+	VersionID    string         `json:"versionId"`
+	Title        string         `json:"title"`
+	Instructions string         `json:"instructions,omitempty"`
+	TimelineID   string         `json:"timelineId,omitempty"`
+	TimelineT    float64        `json:"timelineT,omitempty"`
+	Verdict      VersionVerdict `json:"verdict"`
+	ReviewNotes  string         `json:"reviewNotes,omitempty"`
+	DraftPath    string         `json:"draftPath,omitempty"`
+	StoryIRPath  string         `json:"storyIRPath,omitempty"`
+	HasDraft     bool           `json:"hasDraft"`
+	HasStoryIR   bool           `json:"hasStoryIR"`
+}
+
 // MaterialiseManifest is written to <storyDir>/materialise.json on Materialise.
 type MaterialiseManifest struct {
-	VersionID        string          `json:"versionId,omitempty"`
-	StoryTitle       string          `json:"storyTitle"`
-	StorySlug        string          `json:"storySlug,omitempty"`
-	StoryDir         string          `json:"storyDir"`
-	StoryDescription string          `json:"storyDescription,omitempty"`
-	SkillBindings    SkillBindings   `json:"skillBindings,omitempty"`
-	ResolvedSkills   []SkillInfo     `json:"resolvedSkills,omitempty"`
-	TargetFormat     string          `json:"targetFormat"`
-	CustomFormat     string          `json:"customFormat,omitempty"`
-	Instructions     string          `json:"instructions,omitempty"`
-	OutputPath       string          `json:"outputPath,omitempty"`
-	GeneratedAt      string          `json:"generatedAt"`
-	Timelines        []TimelineSlice `json:"timelines"`
-	FloatingNodes    []Node          `json:"floatingNodes,omitempty"`
-	PendingTasks     []Node          `json:"pendingTasks,omitempty"`
-	Clusters         []Cluster       `json:"clusters,omitempty"`
-	Edges            []Edge          `json:"edges,omitempty"`
-	Assets           []AssetRef      `json:"assets,omitempty"`
+	VersionID         string             `json:"versionId,omitempty"`
+	StoryTitle        string             `json:"storyTitle"`
+	StorySlug         string             `json:"storySlug,omitempty"`
+	StoryDir          string             `json:"storyDir"`
+	StoryDescription  string             `json:"storyDescription,omitempty"`
+	SkillBindings     SkillBindings      `json:"skillBindings,omitempty"`
+	ResolvedSkills    []SkillInfo        `json:"resolvedSkills,omitempty"`
+	TargetFormat      string             `json:"targetFormat"`
+	CustomFormat      string             `json:"customFormat,omitempty"`
+	Instructions      string             `json:"instructions,omitempty"`
+	OutputPath        string             `json:"outputPath,omitempty"`
+	GeneratedAt       string             `json:"generatedAt"`
+	Timelines         []TimelineSlice    `json:"timelines"`
+	FloatingNodes     []Node             `json:"floatingNodes,omitempty"`
+	PendingTasks      []Node             `json:"pendingTasks,omitempty"`
+	VersionReferences []VersionReference `json:"versionReferences,omitempty"`
+	Clusters          []Cluster          `json:"clusters,omitempty"`
+	Edges             []Edge             `json:"edges,omitempty"`
+	Assets            []AssetRef         `json:"assets,omitempty"`
 }
 
 // Preferences stores local UI ergonomics in ${PLUGIN_DATA}/preferences.json.

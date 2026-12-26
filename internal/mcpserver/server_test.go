@@ -1288,4 +1288,63 @@ func TestStoryVersionsToolLifecycleAndConfinement(t *testing.T) {
 			t.Fatalf("expected story_versions(%#v) to fail, got %#v", bad, res)
 		}
 	}
+
+	// 8. Add saved version v001 onto the Sacred Timeline via add_story_node (kind="version", version_id="v001"),
+	// run prepare_materialise to verify versionReferences[], and verify deleted-version fail-fast.
+	vNodeRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir":   storyDir,
+			"kind":        "version",
+			"version_id":  "v001",
+			"title":       "Version v001 Hook",
+			"body":        "Use the 1st paragraph and keep the cadence.",
+			"timeline_id": "main",
+			"timeline_t":  40,
+		},
+	})
+	if err != nil || vNodeRes.IsError {
+		t.Fatalf("add_story_node(version) failed: err=%v res=%#v", err, vNodeRes)
+	}
+	matWithVer, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "prepare_materialise",
+		Arguments: map[string]any{"story_dir": storyDir, "target_format": "short_story"},
+	})
+	if err != nil || matWithVer.IsError {
+		t.Fatalf("prepare_materialise(with version node) failed: err=%v res=%#v", err, matWithVer)
+	}
+	manifestMap := matWithVer.StructuredContent.(map[string]any)["manifest"].(map[string]any)
+	vRefs, ok := manifestMap["versionReferences"].([]any)
+	if !ok || len(vRefs) != 1 {
+		t.Fatalf("expected 1 versionReferences entry in manifest, got %#v", manifestMap["versionReferences"])
+	}
+	if vRefs[0].(map[string]any)["versionId"] != "v001" {
+		t.Fatalf("expected versionId v001, got %#v", vRefs[0])
+	}
+
+	// Adding a node referencing a deleted/non-existent version fails fast.
+	if badVerNode, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_node",
+		Arguments: map[string]any{
+			"story_dir":  storyDir,
+			"kind":       "version",
+			"version_id": "v999",
+		},
+	}); err == nil && (badVerNode == nil || !badVerNode.IsError) {
+		t.Fatalf("expected add_story_node(version v999) to fail fast, got %#v", badVerNode)
+	}
+
+	// Deleting v001 while referenced on the timeline causes prepare_materialise to fail fast.
+	if delRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "story_versions",
+		Arguments: map[string]any{"action": "delete", "story_dir": storyDir, "version_id": "v001"},
+	}); err != nil || delRes.IsError {
+		t.Fatalf("delete v001 failed: err=%v res=%#v", err, delRes)
+	}
+	if badMat, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "prepare_materialise",
+		Arguments: map[string]any{"story_dir": storyDir, "target_format": "short_story"},
+	}); err == nil && (badMat == nil || !badMat.IsError) {
+		t.Fatalf("expected prepare_materialise with deleted v001 to fail fast, got %#v", badMat)
+	}
 }

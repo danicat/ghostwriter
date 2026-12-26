@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-export type NodeKind = 'note' | 'voice' | 'image' | 'video' | 'file' | 'url' | 'research' | 'task';
+export type NodeKind = 'note' | 'voice' | 'image' | 'video' | 'file' | 'url' | 'research' | 'task' | 'version';
 
 export interface SkillBindings {
   preActivate?: string[];
@@ -48,6 +48,7 @@ export interface StoryNode {
   title: string;
   body?: string;
   url?: string;
+  versionId?: string;
   assetRelPath?: string;
   assetAbsPath?: string;
   mimeType?: string;

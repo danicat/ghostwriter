@@ -244,6 +244,9 @@ export function renderDrawer(): void {
               <div class="version-doc-preview" id="ver-doc-preview">${escapeHtml(tabBody)}</div>
             </div>
             <div class="row" style="gap:6px">
+              <button class="btn-primary" id="btn-ver-add-timeline" style="flex:1" type="button">${icons.plus(13)}<span>Add to Timeline</span></button>
+            </div>
+            <div class="row" style="gap:6px">
               <button class="btn-secondary" id="btn-ver-restore" style="flex:1" type="button">${icons.history(13)}<span>Restore Timeline</span></button>
               <button class="btn-danger" id="btn-ver-delete" type="button">${icons.trash(13)}<span>${state.versionDeleteConfirmId === sel.meta.id ? 'Confirm Delete' : 'Delete'}</span></button>
             </div>
@@ -299,6 +302,21 @@ export function renderDrawer(): void {
           showStatus(`Saved ${verdictLabel(pendingVerdict).toLowerCase()} review for ${sel.meta.id}.`, 2400);
         } catch (err: any) {
           showStatus(`Review save failed: ${err?.message || String(err)}`, 4000);
+        }
+      });
+      document.getElementById('btn-ver-add-timeline')?.addEventListener('click', () => {
+        const fmt = sel.meta.targetFormat ? ` (${sel.meta.targetFormat.replace(/_/g, ' ')})` : '';
+        const node = uiHooks.addNodeToCanvas({
+          kind: 'version',
+          versionId: sel.meta.id,
+          title: `Version ${sel.meta.id}${fmt}`,
+          body: sel.meta.reviewNotes || '',
+          timelineId: 'main',
+        }, true);
+        showStatus(`Added ${sel.meta.id} to Sacred Timeline. Add extraction notes in the inspector.`, 3200);
+        const bodyEl = document.getElementById('ins-body') as HTMLTextAreaElement | null;
+        if (bodyEl && state.selectedNodeId === node.id) {
+          bodyEl.focus();
         }
       });
       document.getElementById('btn-ver-restore')?.addEventListener('click', async () => {
@@ -803,6 +821,12 @@ export function renderDrawer(): void {
               `;
             })() : ''}
             ${previewUri && node.kind === 'video' ? `<video class="preview-video" controls src="${previewUri}"></video>` : ''}
+            ${node.kind === 'version' ? `
+              <div class="readonly-pill row-between" style="gap:6px;align-items:center">
+                <span><strong>Linked Version:</strong> ${escapeHtml(node.versionId || 'missing')}</span>
+                ${node.versionId ? `<button class="btn-secondary" id="ins-open-version" style="padding:3px 7px;font-size:11px" type="button">${icons.history(12)}<span>View</span></button>` : ''}
+              </div>
+            ` : ''}
             <div class="field">
               <label>Title</label>
               <input id="ins-title" type="text" value="${escapeHtml(node.title)}"/>
@@ -817,8 +841,8 @@ export function renderDrawer(): void {
               </div>
             ` : ''}
             <div class="field">
-              <label>${node.kind === 'research' ? 'Research Focus / Prompt' : node.kind === 'image' ? 'Image / Diagram Prompt or Caption' : node.kind === 'task' ? 'Task Instructions for Agent' : 'Notes / Caption'}</label>
-              <textarea id="ins-body" placeholder="${node.kind === 'task' ? 'e.g. Summarise this cluster and replace them with one card, or split this beat into 3 cards…' : 'Story beat, diagram prompt, research focus, or context for Gemini…'}">${escapeHtml(node.body || '')}</textarea>
+              <label>${node.kind === 'version' ? 'Extraction & Reuse Notes (for Materialise)' : node.kind === 'research' ? 'Research Focus / Prompt' : node.kind === 'image' ? 'Image / Diagram Prompt or Caption' : node.kind === 'task' ? 'Task Instructions for Agent' : 'Notes / Caption'}</label>
+              <textarea id="ins-body" placeholder="${node.kind === 'version' ? 'e.g. Extract 1st paragraph, use the 2nd table, or keep the opening hook only…' : node.kind === 'task' ? 'e.g. Summarise this cluster and replace them with one card, or split this beat into 3 cards…' : 'Story beat, diagram prompt, research focus, or context for Host AI…'}">${escapeHtml(node.body || '')}</textarea>
             </div>
             ${node.kind === 'note' ? `
               <div class="note-flags">
@@ -1022,6 +1046,13 @@ export function renderDrawer(): void {
         if (node.url && /^https?:\/\//i.test(node.url) && state.hostCanOpenLinks) {
           void app.openLink({ url: node.url });
         }
+      });
+      document.getElementById('ins-open-version')?.addEventListener('click', () => {
+        if (!node.versionId) return;
+        state.activeDrawer = 'versions';
+        state.selectedVersionId = node.versionId;
+        renderDrawer();
+        void loadVersionsList(false).then(() => loadVersionDetail(node.versionId!));
       });
       document.getElementById('ins-body')?.addEventListener('input', (e) => {
         node.body = (e.target as HTMLTextAreaElement).value;

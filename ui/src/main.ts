@@ -658,6 +658,7 @@ function addNodeToCanvas(partial: Partial<StoryNode>, openInspector = false): St
     title: partial.title || 'New Note',
     body: partial.body || '',
     url: partial.url ? normalizeUrl(partial.url) : '',
+    versionId: partial.versionId,
     assetRelPath: partial.assetRelPath,
     assetAbsPath: partial.assetAbsPath,
     mimeType: partial.mimeType,

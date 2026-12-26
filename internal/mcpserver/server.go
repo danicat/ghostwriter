@@ -540,10 +540,11 @@ func (s *Server) registerModelTools() {
 	// 4. add_story_node
 	type addNodeInput struct {
 		StoryDir   string   `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
-		Kind       string   `json:"kind" jsonschema:"Node kind: note, url, file, image, voice, video, research, or task."`
+		Kind       string   `json:"kind" jsonschema:"Node kind: note, url, file, image, voice, video, research, task, or version."`
 		Title      string   `json:"title" jsonschema:"Short display title for the node."`
-		Body       string   `json:"body,omitempty" jsonschema:"Written note content, research query, or caption/context for the asset."`
+		Body       string   `json:"body,omitempty" jsonschema:"Written note content, research query, extraction/reuse instructions (for version nodes), or caption/context for the asset."`
 		URL        string   `json:"url,omitempty" jsonschema:"Web URL when kind is url, image, or video."`
+		VersionID  string   `json:"version_id,omitempty" jsonschema:"Saved version ID (e.g. v001) when kind is version."`
 		FilePath   string   `json:"file_path,omitempty" jsonschema:"Absolute local file path to copy into the story assets folder."`
 		TimelineID string   `json:"timeline_id,omitempty" jsonschema:"Timeline ID to attach this node to (e.g. main). Leave empty for a floating node."`
 		TimelineT  *float64 `json:"timeline_t,omitempty" jsonschema:"Position along the timeline from 0 to 100."`
@@ -567,7 +568,23 @@ func (s *Server) registerModelTools() {
 		}
 		kind := story.NodeKind(strings.ToLower(strings.TrimSpace(in.Kind)))
 		if kind == "" {
-			kind = story.KindNote
+			if strings.TrimSpace(in.VersionID) != "" {
+				kind = story.KindVersion
+			} else {
+				kind = story.KindNote
+			}
+		}
+		cleanVersionID := strings.TrimSpace(in.VersionID)
+		if kind == story.KindVersion || cleanVersionID != "" {
+			validID, verr := story.ValidateVersionID(cleanVersionID)
+			if verr != nil {
+				return nil, nil, fmt.Errorf("version node requires a valid version_id: %w", verr)
+			}
+			if _, verr := s.store.GetVersion(st.FolderPath, validID); verr != nil {
+				return nil, nil, fmt.Errorf("cannot add version node: version %q not found or was deleted", validID)
+			}
+			cleanVersionID = validID
+			kind = story.KindVersion
 		}
 		node := story.Node{
 			ID:           story.NewID("node"),
@@ -575,6 +592,7 @@ func (s *Server) registerModelTools() {
 			Title:        strings.TrimSpace(in.Title),
 			Body:         in.Body,
 			URL:          story.NormalizeURL(in.URL),
+			VersionID:    cleanVersionID,
 			TimelineID:   strings.TrimSpace(in.TimelineID),
 			ClusterID:    strings.TrimSpace(in.ClusterID),
 			Tags:         in.Tags,
@@ -583,7 +601,11 @@ func (s *Server) registerModelTools() {
 			CreatedAt:    story.NowRFC3339(),
 		}
 		if node.Title == "" {
-			node.Title = "Untitled " + string(kind)
+			if kind == story.KindVersion {
+				node.Title = "Version " + cleanVersionID
+			} else {
+				node.Title = "Untitled " + string(kind)
+			}
 		}
 		if in.FilePath != "" {
 			rel, abs, mimeType, size, inferred, err := s.store.ImportFileAsset(st.FolderPath, in.FilePath)
@@ -654,6 +676,7 @@ func (s *Server) registerModelTools() {
 		Title      *string  `json:"title,omitempty" jsonschema:"Updated title."`
 		Body       *string  `json:"body,omitempty" jsonschema:"Updated note body or caption."`
 		URL        *string  `json:"url,omitempty" jsonschema:"Updated URL."`
+		VersionID  *string  `json:"version_id,omitempty" jsonschema:"Updated saved version ID (e.g. v001) for version nodes."`
 		FilePath   *string  `json:"file_path,omitempty" jsonschema:"Optional absolute local file path to copy into assets/ and attach to this node (e.g. a generated Nano Banana 3 illustration PNG)."`
 		TimelineID *string  `json:"timeline_id,omitempty" jsonschema:"Timeline ID to attach to (set empty string '' to detach)."`
 		TimelineT  *float64 `json:"timeline_t,omitempty" jsonschema:"Updated timeline position (0-100)."`
@@ -697,6 +720,16 @@ func (s *Server) registerModelTools() {
 		}
 		if in.URL != nil {
 			n.URL = strings.TrimSpace(*in.URL)
+		}
+		if in.VersionID != nil {
+			validID, verr := story.ValidateVersionID(*in.VersionID)
+			if verr != nil {
+				return nil, nil, fmt.Errorf("invalid version_id: %w", verr)
+			}
+			if _, verr := s.store.GetVersion(st.FolderPath, validID); verr != nil {
+				return nil, nil, fmt.Errorf("cannot link version node: version %q not found or was deleted", validID)
+			}
+			n.VersionID = validID
 		}
 		if in.FilePath != nil && strings.TrimSpace(*in.FilePath) != "" {
 			rel, abs, mimeType, size, _, err := s.store.ImportFileAsset(st.FolderPath, strings.TrimSpace(*in.FilePath))

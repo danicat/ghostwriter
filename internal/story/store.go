@@ -660,6 +660,7 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	nodesByTimeline := map[string][]Node{}
 	var floating []Node
 	var pendingTasks []Node
+	var versionRefs []VersionReference
 	var assets []AssetRef
 
 	for _, n := range st.Nodes {
@@ -668,6 +669,43 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 				pendingTasks = append(pendingTasks, n)
 			}
 			continue
+		}
+		if n.Kind == KindVersion || strings.TrimSpace(n.VersionID) != "" {
+			cleanVID, verr := ValidateVersionID(n.VersionID)
+			if verr != nil {
+				return nil, "", fmt.Errorf("cannot materialise: version node %q (%s) has an invalid version reference (%v). Update or remove that card on the canvas and try again", n.Title, n.ID, verr)
+			}
+			detail, verr := s.GetVersion(storyDir, cleanVID)
+			if verr != nil {
+				return nil, "", fmt.Errorf("cannot materialise: version node %q (%s) references deleted or missing version %q. Remove or update that card on the canvas and try again", n.Title, n.ID, cleanVID)
+			}
+			vDir := filepath.Join(storyDir, VersionsDirName, cleanVID)
+			vRef := VersionReference{
+				NodeID:       n.ID,
+				VersionID:    cleanVID,
+				Title:        n.Title,
+				Instructions: strings.TrimSpace(n.Body),
+				TimelineID:   n.TimelineID,
+				TimelineT:    n.TimelineT,
+				Verdict:      detail.Meta.Verdict,
+				ReviewNotes:  detail.Meta.ReviewNotes,
+				HasDraft:     detail.Meta.HasDraft,
+				HasStoryIR:   detail.Meta.HasStoryIR,
+			}
+			if detail.Meta.HasDraft {
+				vRef.DraftPath = filepath.Join(vDir, VersionDraftFile)
+				assets = append(assets, AssetRef{
+					NodeID:   n.ID,
+					Kind:     KindVersion,
+					Title:    fmt.Sprintf("%s (%s draft)", n.Title, cleanVID),
+					AbsPath:  vRef.DraftPath,
+					MimeType: "text/markdown",
+				})
+			}
+			if detail.Meta.HasStoryIR {
+				vRef.StoryIRPath = filepath.Join(vDir, VersionIRFile)
+			}
+			versionRefs = append(versionRefs, vRef)
 		}
 		if n.AssetRelPath != "" {
 			n.AssetAbsPath = filepath.Join(storyDir, n.AssetRelPath)
@@ -763,10 +801,11 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 		Instructions:     strings.TrimSpace(req.Instructions),
 		OutputPath:       strings.TrimSpace(req.OutputPath),
 		GeneratedAt:      NowRFC3339(),
-		Timelines:        slices,
-		FloatingNodes:    floating,
-		PendingTasks:     pendingTasks,
-		Clusters:         st.Clusters,
+		Timelines:         slices,
+		FloatingNodes:     floating,
+		PendingTasks:      pendingTasks,
+		VersionReferences: versionRefs,
+		Clusters:          st.Clusters,
 		Edges:            st.Edges,
 		Assets:           assets,
 	}

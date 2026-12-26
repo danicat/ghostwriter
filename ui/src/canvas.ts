@@ -143,6 +143,7 @@ function kindAccent(kind: string): { bg: string; badge: string } {
     case 'file': return { bg: '#FEF08A', badge: 'File' };
     case 'research': return { bg: '#FEF08A', badge: 'Research' };
     case 'task': return { bg: '#DDD6FE', badge: 'Task' };
+    case 'version': return { bg: '#A7F3D0', badge: 'Version' };
     default: return { bg: '#FFFBF5', badge: 'Note' };
   }
 }

@@ -417,7 +417,7 @@ export function storySkills(): string[] {
     }
   };
   add(b.preActivate);
-  for (const kind of ['note', 'voice', 'image', 'video', 'file', 'url', 'research', 'task'] as NodeKind[]) {
+  for (const kind of ['note', 'voice', 'image', 'video', 'file', 'url', 'research', 'task', 'version'] as NodeKind[]) {
     add(b.byCardType?.[kind]);
   }
   add(b.review);

@@ -171,4 +171,39 @@ func TestVersionSnapshotsReviewRestoreAndDelete(t *testing.T) {
 			t.Fatalf("expected DeleteVersion(%q) to fail", badID)
 		}
 	}
+
+	// 7. Version node on the Sacred Timeline feeds versionReferences[] + draft.md into materialise.json,
+	// and referencing a deleted version fails fast with a clear error naming the missing version ID.
+	st.Nodes = append(st.Nodes, Node{
+		ID:         "node-ver-1",
+		Kind:       KindVersion,
+		VersionID:  "v001",
+		Title:      "Version v001 (short story)",
+		Body:       "Extract 1st paragraph and keep the opening hook only.",
+		TimelineID: "main",
+		TimelineT:  35,
+		CreatedAt:  NowRFC3339(),
+	})
+	if err := stStore.SaveStory(st); err != nil {
+		t.Fatalf("SaveStory(with version node): %v", err)
+	}
+	m3, _, err := stStore.WriteMaterialiseManifest(st, MaterialiseRequest{TargetFormat: "blog_post"})
+	if err != nil {
+		t.Fatalf("WriteMaterialiseManifest(with version node): %v", err)
+	}
+	if len(m3.VersionReferences) != 1 {
+		t.Fatalf("expected 1 versionReference, got %d", len(m3.VersionReferences))
+	}
+	ref := m3.VersionReferences[0]
+	if ref.VersionID != "v001" || ref.Instructions != "Extract 1st paragraph and keep the opening hook only." || !ref.HasDraft || ref.DraftPath == "" {
+		t.Fatalf("unexpected VersionReference: %#v", ref)
+	}
+
+	// Now delete v001 and confirm Materialise fails fast naming v001 without creating a broken snapshot.
+	if err := stStore.DeleteVersion(st.FolderPath, "v001"); err != nil {
+		t.Fatalf("DeleteVersion(v001): %v", err)
+	}
+	if _, _, err := stStore.WriteMaterialiseManifest(st, MaterialiseRequest{TargetFormat: "blog_post"}); err == nil {
+		t.Fatalf("expected WriteMaterialiseManifest with deleted version v001 to fail fast")
+	}
 }
