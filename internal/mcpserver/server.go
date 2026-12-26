@@ -1474,14 +1474,120 @@ func (s *Server) registerModelTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		msg := fmt.Sprintf("Prepared materialise.json for %q (%s) at %s with %d asset(s), %d resolved skill(s), and %d pending task(s).",
-			st.Title, targetFormat, manifestPath, len(manifest.Assets), len(manifest.ResolvedSkills), len(manifest.PendingTasks))
+		msg := fmt.Sprintf("Prepared materialise.json (%s) for %q (%s) at %s with %d asset(s), %d resolved skill(s), and %d pending task(s).",
+			manifest.VersionID, st.Title, targetFormat, manifestPath, len(manifest.Assets), len(manifest.ResolvedSkills), len(manifest.PendingTasks))
 		return mcpui.StructuredResult[any](msg, map[string]any{
 			"story":                 st,
+			"version_id":            manifest.VersionID,
 			"manifest_path":         manifestPath,
 			"manifest_resource_uri": manifestURI,
 			"manifest":              manifest,
 		})
+	})
+
+	// 21. story_versions (shared model+app tool, zero legacy app_* wrappers)
+	type storyVersionsInput struct {
+		Action      string  `json:"action" jsonschema:"Action to perform: list, get, save_output, review, restore, or delete."`
+		StoryDir    string  `json:"story_dir,omitempty" jsonschema:"Absolute path to the *.ghostwriter story folder (defaults to the active story)."`
+		VersionID   string  `json:"version_id,omitempty" jsonschema:"Version ID (e.g. v001) required for get, save_output, review, restore, and delete."`
+		StoryIR     *string `json:"story_ir,omitempty" jsonschema:"For save_output: Phase 1 Story IR Markdown to persist in versions/<version_id>/story_ir.md."`
+		Draft       *string `json:"draft,omitempty" jsonschema:"For save_output: Phase 2 materialised draft Markdown to persist in versions/<version_id>/draft.md."`
+		OutputPath  *string `json:"output_path,omitempty" jsonschema:"For save_output: optional rendered draft file path on disk."`
+		Verdict     string  `json:"verdict,omitempty" jsonschema:"For review: unreviewed, accepted, partial, or rejected."`
+		ReviewNotes *string `json:"review_notes,omitempty" jsonschema:"For review: justification notes explaining why a version was kept, partially used, or discarded."`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "story_versions",
+		Title:       "Story Versions",
+		Description: "Browse, inspect, annotate, restore, or delete immutable versioned Sacred Timeline snapshots, Story IR, and materialised drafts under <story_dir>/versions/vNNN/.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"visibility": []string{"model", "app"},
+			},
+		},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in storyVersionsInput) (*mcp.CallToolResult, any, error) {
+		s.storyMu.Lock()
+		defer s.storyMu.Unlock()
+		st, err := s.loadStoryForModeLocked(in.StoryDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		action := strings.ToLower(strings.TrimSpace(in.Action))
+		switch action {
+		case "list":
+			versions, err := s.store.ListVersions(st.FolderPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("Found %d saved version(s) for %q.", len(versions), st.Title)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir": st.FolderPath,
+				"versions":  versions,
+				"count":     len(versions),
+			})
+		case "get":
+			detail, err := s.store.GetVersion(st.FolderPath, in.VersionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("Loaded version %s (%s, verdict=%s) of %q.", detail.Meta.ID, detail.Meta.Kind, detail.Meta.Verdict, st.Title)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir":    st.FolderPath,
+				"meta":         detail.Meta,
+				"story":        detail.Story,
+				"story_ir":     detail.StoryIR,
+				"draft":        detail.Draft,
+				"has_manifest": detail.HasManifest,
+			})
+		case "save_output":
+			meta, err := s.store.SaveVersionOutput(st.FolderPath, in.VersionID, in.StoryIR, in.Draft, in.OutputPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("Saved output to version %s (hasStoryIR=%v, hasDraft=%v).", meta.ID, meta.HasStoryIR, meta.HasDraft)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir": st.FolderPath,
+				"meta":      meta,
+			})
+		case "review":
+			meta, err := s.store.ReviewVersion(st.FolderPath, in.VersionID, in.Verdict, in.ReviewNotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("Updated version %s verdict to %q.", meta.ID, meta.Verdict)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir": st.FolderPath,
+				"meta":      meta,
+			})
+		case "restore":
+			restored, safety, err := s.store.RestoreVersion(st.FolderPath, in.VersionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			s.activeStoryDir = restored.FolderPath
+			if s.scratch != nil && story.IsWithinDir(restored.FolderPath, s.scratch.BaseDir()) {
+				s.scratchStoryDir = restored.FolderPath
+				s.syncScratchResourceLocked(restored)
+			}
+			msg := fmt.Sprintf("Restored timeline snapshot %s onto live story (saved safety snapshot %s, rev %d).", in.VersionID, safety.ID, restored.Revision)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir":      restored.FolderPath,
+				"story":          restored,
+				"safety_version": safety,
+				"restored_from":  in.VersionID,
+			})
+		case "delete":
+			if err := s.store.DeleteVersion(st.FolderPath, in.VersionID); err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("Deleted version %s from %q.", in.VersionID, st.Title)
+			return mcpui.StructuredResult[any](msg, map[string]any{
+				"story_dir":          st.FolderPath,
+				"deleted_version_id": in.VersionID,
+			})
+		default:
+			return nil, nil, fmt.Errorf("unsupported story_versions action %q: must be list, get, save_output, review, restore, or delete", in.Action)
+		}
 	})
 
 	// 21. get_settings
@@ -2284,6 +2390,7 @@ func (s *Server) registerAppTools() {
 		}
 		return mcpui.StructuredResult[any]("Materialise manifest written.", map[string]any{
 			"story":               st,
+			"versionId":           manifest.VersionID,
 			"manifestPath":        manifestPath,
 			"manifestResourceUri": manifestURI,
 			"manifest":            manifest,

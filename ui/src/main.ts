@@ -79,7 +79,7 @@ import {
   openUrlModal,
   syncWorkspaceBindControlState,
 } from './modals';
-import { loadPreviewForRelPath, renderDrawer } from './drawers';
+import { loadPreviewForRelPath, loadVersionsList, renderDrawer } from './drawers';
 
 function persistStory(immediate = false, opts?: { replace?: boolean }): void {
   if (!state.story.folderPath) return;
@@ -905,6 +905,7 @@ function renderAll(): void {
       </div>
       <div class="zone1-right">
         <span id="zone1-file-actions-slot"></span>
+        <button class="icon-btn" id="btn-versions" data-kit-tooltip="Version history &amp; snapshots" aria-label="Version history">${icons.history(15)}</button>
         <button class="icon-btn" id="btn-export-png" data-kit-tooltip="Export timeline as PNG" aria-label="Export timeline as PNG">${icons.exportImage(15)}</button>
         <button class="icon-btn" id="btn-refresh" data-kit-tooltip="Sync canvas from disk" aria-label="Sync canvas from disk">${icons.refresh(15)}</button>
         <button class="icon-btn" id="btn-fit" data-kit-tooltip="Fit canvas" data-kit-kbd="0" aria-label="Fit canvas">${icons.fit(15)}</button>
@@ -1182,6 +1183,14 @@ function renderAll(): void {
           }
         })
         .catch(() => {});
+    }
+  });
+  document.getElementById('btn-versions')?.addEventListener('click', () => {
+    hideTooltip();
+    state.activeDrawer = state.activeDrawer === 'versions' ? 'none' : 'versions';
+    renderDrawer();
+    if (state.activeDrawer === 'versions') {
+      void loadVersionsList(true);
     }
   });
   document.getElementById('btn-export-png')?.addEventListener('click', () => void exportTimelineAsPNG());

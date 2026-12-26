@@ -1146,3 +1146,146 @@ func TestModelSettingsTwoTierThemeAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestStoryVersionsToolLifecycleAndConfinement(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(fakeHome, "project")
+	outside := filepath.Join(fakeHome, "other-project")
+	for _, d := range []string{ws, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	// Connect WITHOUT UI capability to verify story_versions is model-visible.
+	cs := connectTestServer(t, &mcp.ClientCapabilities{})
+
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter failed: err=%v res=%#v", err, openRes)
+	}
+	storyDir := openRes.StructuredContent.(map[string]any)["story"].(map[string]any)["folderPath"].(string)
+
+	// 1. Existing story without versions/ returns empty list cleanly.
+	list0, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "story_versions",
+		Arguments: map[string]any{"action": "list", "story_dir": storyDir},
+	})
+	if err != nil || list0.IsError {
+		t.Fatalf("story_versions(list empty) failed: err=%v res=%#v", err, list0)
+	}
+	if versions := list0.StructuredContent.(map[string]any)["versions"].([]any); len(versions) != 0 {
+		t.Fatalf("initial version count = %d, want 0", len(versions))
+	}
+
+	// 2. Add a beat and call prepare_materialise -> auto-creates v001.
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_node",
+		Arguments: map[string]any{"story_dir": storyDir, "kind": "note", "title": "Opening Hook", "body": "First beat"},
+	}); err != nil || res.IsError {
+		t.Fatalf("add_story_node failed: err=%v res=%#v", err, res)
+	}
+	matRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "prepare_materialise",
+		Arguments: map[string]any{"story_dir": storyDir, "target_format": "blog_post"},
+	})
+	if err != nil || matRes.IsError {
+		t.Fatalf("prepare_materialise failed: err=%v res=%#v", err, matRes)
+	}
+	vID, _ := matRes.StructuredContent.(map[string]any)["version_id"].(string)
+	if vID != "v001" {
+		t.Fatalf("version_id = %q, want v001", vID)
+	}
+
+	// 3. save_output persists Phase 1 IR and Phase 2 draft.
+	saveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "story_versions",
+		Arguments: map[string]any{
+			"action":     "save_output",
+			"story_dir":  storyDir,
+			"version_id": "v001",
+			"story_ir":   "# IR\n- Beat 1: Opening Hook",
+			"draft":      "# Blog Post\n\nOpening Hook draft.",
+		},
+	})
+	if err != nil || saveRes.IsError {
+		t.Fatalf("story_versions(save_output) failed: err=%v res=%#v", err, saveRes)
+	}
+
+	// 4. review sets verdict + justification notes.
+	revRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "story_versions",
+		Arguments: map[string]any{
+			"action":       "review",
+			"story_dir":    storyDir,
+			"version_id":   "v001",
+			"verdict":      "accepted",
+			"review_notes": "Clean hook and strong cadence.",
+		},
+	})
+	if err != nil || revRes.IsError {
+		t.Fatalf("story_versions(review) failed: err=%v res=%#v", err, revRes)
+	}
+
+	// 5. get returns meta, immutable story, story_ir, and draft.
+	getRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "story_versions",
+		Arguments: map[string]any{"action": "get", "story_dir": storyDir, "version_id": "v001"},
+	})
+	if err != nil || getRes.IsError {
+		t.Fatalf("story_versions(get) failed: err=%v res=%#v", err, getRes)
+	}
+	getSC := getRes.StructuredContent.(map[string]any)
+	if !strings.Contains(getSC["draft"].(string), "Opening Hook draft.") || !strings.Contains(getSC["story_ir"].(string), "Beat 1") {
+		t.Fatalf("unexpected get payload: %#v", getSC)
+	}
+
+	// 6. Mutate live story, then restore v001 -> creates automatic safety snapshot v002.
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_node",
+		Arguments: map[string]any{"story_dir": storyDir, "kind": "note", "title": "Experimental Beat"},
+	}); err != nil || res.IsError {
+		t.Fatalf("second add_story_node failed: err=%v res=%#v", err, res)
+	}
+	restoreRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "story_versions",
+		Arguments: map[string]any{"action": "restore", "story_dir": storyDir, "version_id": "v001"},
+	})
+	if err != nil || restoreRes.IsError {
+		t.Fatalf("story_versions(restore) failed: err=%v res=%#v", err, restoreRes)
+	}
+	restoreSC := restoreRes.StructuredContent.(map[string]any)
+	safety := restoreSC["safety_version"].(map[string]any)
+	if safety["id"] != "v002" || safety["kind"] != "safety_restore" {
+		t.Fatalf("unexpected safety_version: %#v", safety)
+	}
+	restoredNodes := restoreSC["story"].(map[string]any)["nodes"].([]any)
+	if len(restoredNodes) != 1 {
+		t.Fatalf("restored story nodes = %d, want 1", len(restoredNodes))
+	}
+
+	// 7. delete removes v002 cleanly; reject bad actions, invalid verdicts, and out-of-workspace paths.
+	if delRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "story_versions",
+		Arguments: map[string]any{"action": "delete", "story_dir": storyDir, "version_id": "v002"},
+	}); err != nil || delRes.IsError {
+		t.Fatalf("story_versions(delete) failed: err=%v res=%#v", err, delRes)
+	}
+	for _, bad := range []map[string]any{
+		{"action": "bogus", "story_dir": storyDir},
+		{"action": "review", "story_dir": storyDir, "version_id": "v001", "verdict": "maybe"},
+		{"action": "list", "story_dir": outside},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "story_versions", Arguments: bad})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Fatalf("expected story_versions(%#v) to fail, got %#v", bad, res)
+		}
+	}
+}

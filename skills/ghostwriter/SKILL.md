@@ -21,6 +21,7 @@ Ghostwriter owns storytelling, unrestricted messy multimodal capture, Sacred Tim
 ## Canvas Tools
 
 - **Open, discover & manage stories**: `open_ghostwriter`, `list_stories`, `create_story`, `save_story_copy`, `get_story_graph`, `update_story_meta`, `list_skills`, `prepare_materialise`
+- **Version snapshots & reviews**: `story_versions` (`action: "list" | "get" | "save_output" | "review" | "restore" | "delete"`) — browse immutable `<story_dir>/versions/vNNN/` timeline snapshots, attach Phase 1 Story IR and Phase 2 drafts, set verdicts (`accepted` / `partial` / `rejected`) + review notes, restore a timeline (auto-saving a pre-restore safety snapshot), or delete unwanted versions.
 - **Settings**: `get_settings`, `update_settings` (non-secret two-tier General + This Workspace preferences including `theme: "system" | "light" | "dark"`)
 - **Nodes**: `add_story_node`, `update_story_node`, `delete_story_node`
 - **Timelines & branches**: `add_story_branch`, `update_story_timeline` (including `clear_hero: true` to remove a cover/hero image), `delete_story_branch`
@@ -63,12 +64,13 @@ Never run Materialise as one flat pass that loads raw canvas dumps, assets, and 
 - **Output**:
   1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `image` cards, plus explicit verbatim/copyedit locks).
   2. Respect `skillBindings` (`preActivate` loaded once before reading cards, `byCardType` activated per card kind, and `review` run in Phase 3 after drafting).
-  2. A **quarantined evidence/B-roll ledger** (raw citations, URLs, spec details, and background facts kept separate from the narrative beats).
+  3. A **quarantined evidence/B-roll ledger** (raw citations, URLs, spec details, and background facts kept separate from the narrative beats).
+  4. If `materialise.json` includes `versionId`, persist Phase 1 Story IR into the immutable snapshot with `story_versions(action="save_output", story_dir=..., version_id=<versionId>, story_ir=...)`.
 
 #### Phase 2: Blind Voice Draft (Fresh Isolated Context)
 - **Inputs**: **ONLY** the Phase 1 Story IR, verbatim/copyedit locks, target format (`targetFormat` / `customFormat`) and `instructions`, active clarity/voice skills from `resolvedSkills[]` (such as `plain-english` and `my-voice`, fresh-read via `read_file`), and optionally 2-3 curated workspace excerpts matching the target form.
 - **Strict isolation**: This writer NEVER sees raw `materialise.json`, raw spec dumps, or unflagged research cards.
-- **Output**: Save the finished draft to disk (`outputPath` if specified, otherwise `<storyDir>/<storySlug>-<targetFormat>.md`). Do **not** run `fog`, `slop`, or `vale` in Ghostwriter.
+- **Output**: Save the finished draft to disk (`outputPath` if specified, otherwise `<storyDir>/<storySlug>-<targetFormat>.md`). If `materialise.json` includes `versionId`, persist the rendered draft into the snapshot with `story_versions(action="save_output", story_dir=..., version_id=<versionId>, draft=..., output_path=...)`. Do **not** run `fog`, `slop`, or `vale` in Ghostwriter.
 
 #### Phase 3: Optional Cold-Reader Marginalia & Speedgrapher Handoff (Fresh Isolated Context)
 - **Inputs**: **ONLY** the rendered draft from Phase 2 plus a 1-line reader floor (who the reader is and what they know).

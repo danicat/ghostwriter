@@ -997,3 +997,140 @@ dialog.settings-dialog::backdrop {
   color: #4A355E;
   font-weight: 700;
 }
+
+/* Versions Drawer */
+.drawer-versions {
+  right: 10px;
+  top: 10px;
+  bottom: 10px;
+  width: min(360px, calc(100% - 20px));
+  max-height: calc(100% - 20px);
+}
+
+.version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 175px;
+  overflow-y: auto;
+}
+
+.version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  font: inherit;
+}
+
+.version-row.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-surface);
+}
+
+.verdict-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.verdict-unreviewed {
+  background: var(--ui-surface);
+  color: var(--ui-text-muted);
+  border-color: var(--ui-border);
+}
+
+.verdict-accepted {
+  background: #14532d;
+  color: #f0fdf4;
+  border-color: #166534;
+}
+
+.verdict-partial {
+  background: #78350f;
+  color: #fffbeb;
+  border-color: #92400e;
+}
+
+.verdict-rejected {
+  background: #7f1d1d;
+  color: #fef2f2;
+  border-color: #991b1b;
+}
+
+.verdict-btn-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.verdict-btn {
+  padding: 5px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.verdict-btn.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent);
+  color: var(--ui-accent-fg);
+}
+
+.version-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.version-tab {
+  flex: 1;
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.version-tab.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent);
+  color: var(--ui-accent-fg);
+}
+
+.version-doc-preview {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 170px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

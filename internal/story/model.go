@@ -230,6 +230,7 @@ type AssetRef struct {
 
 // MaterialiseManifest is written to <storyDir>/materialise.json on Materialise.
 type MaterialiseManifest struct {
+	VersionID        string          `json:"versionId,omitempty"`
 	StoryTitle       string          `json:"storyTitle"`
 	StorySlug        string          `json:"storySlug,omitempty"`
 	StoryDir         string          `json:"storyDir"`

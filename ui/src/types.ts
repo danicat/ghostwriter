@@ -185,3 +185,34 @@ export interface BootstrapPayload {
   settings?: SettingsSnapshot | null;
   recorder: RecorderStatus;
 }
+
+export type VersionVerdict = 'unreviewed' | 'accepted' | 'partial' | 'rejected';
+
+export interface VersionMeta {
+  id: string;
+  kind: 'materialise' | 'safety_restore';
+  createdAt: string;
+  updatedAt: string;
+  storyRevision: number;
+  storyTitle: string;
+  targetFormat?: string;
+  customFormat?: string;
+  parentVersion?: string;
+  verdict: VersionVerdict;
+  reviewNotes?: string;
+  outputPath?: string;
+  nodeCount: number;
+  timelineCount: number;
+  edgeCount: number;
+  clusterCount: number;
+  hasStoryIR: boolean;
+  hasDraft: boolean;
+}
+
+export interface VersionDetail {
+  meta: VersionMeta;
+  story: Story;
+  storyIR?: string;
+  draft?: string;
+  hasManifest: boolean;
+}

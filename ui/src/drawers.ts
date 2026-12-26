@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { BootstrapPayload, RecorderStatus, Story, StoryNode } from './types';
+import { BootstrapPayload, RecorderStatus, Story, StoryNode, VersionDetail, VersionMeta, VersionVerdict } from './types';
 import { resizeStorySpine, SPINE_X0, spineWidth } from './canvas';
 import { icons } from './icons';
 import {
@@ -71,6 +71,80 @@ export async function loadPreviewForNode(node: StoryNode): Promise<void> {
   await loadPreviewForRelPath(node.assetRelPath, node.mimeType);
 }
 
+function verdictLabel(v: VersionVerdict): string {
+  switch (v) {
+    case 'accepted': return 'Accepted';
+    case 'partial': return 'Partial';
+    case 'rejected': return 'Rejected';
+    default: return 'Unreviewed';
+  }
+}
+
+export async function loadVersionsList(autoSelectFirst = true): Promise<void> {
+  if (!state.story.folderPath) {
+    state.versions = [];
+    state.selectedVersionId = null;
+    state.selectedVersionDetail = null;
+    state.versionsError = '';
+    if (state.activeDrawer === 'versions') renderDrawer();
+    return;
+  }
+  state.versionsLoading = true;
+  state.versionsError = '';
+  if (state.activeDrawer === 'versions') renderDrawer();
+  try {
+    const res = await callTool<{ versions?: VersionMeta[] }>('story_versions', {
+      action: 'list',
+      story_dir: state.story.folderPath,
+    });
+    state.versions = res.versions || [];
+    state.versionsLoading = false;
+    if (state.selectedVersionId && !state.versions.some((v) => v.id === state.selectedVersionId)) {
+      state.selectedVersionId = null;
+      state.selectedVersionDetail = null;
+    }
+    if (autoSelectFirst && !state.selectedVersionId && state.versions.length > 0) {
+      await loadVersionDetail(state.versions[0].id);
+      return;
+    }
+    if (state.activeDrawer === 'versions') renderDrawer();
+  } catch (err: any) {
+    state.versionsLoading = false;
+    state.versionsError = err?.message || 'Could not load versions.';
+    if (state.activeDrawer === 'versions') renderDrawer();
+  }
+}
+
+export async function loadVersionDetail(versionId: string): Promise<void> {
+  if (!state.story.folderPath || !versionId) return;
+  state.selectedVersionId = versionId;
+  state.versionDeleteConfirmId = null;
+  if (state.activeDrawer === 'versions') renderDrawer();
+  try {
+    const res = await callTool<{
+      meta: VersionMeta;
+      story: Story;
+      story_ir?: string;
+      draft?: string;
+      has_manifest?: boolean;
+    }>('story_versions', {
+      action: 'get',
+      story_dir: state.story.folderPath,
+      version_id: versionId,
+    });
+    state.selectedVersionDetail = {
+      meta: res.meta,
+      story: res.story,
+      storyIR: res.story_ir || '',
+      draft: res.draft || '',
+      hasManifest: Boolean(res.has_manifest),
+    };
+    if (state.activeDrawer === 'versions') renderDrawer();
+  } catch (err: any) {
+    showStatus(`Could not load ${versionId}: ${err?.message || String(err)}`, 4000);
+  }
+}
+
 
 export function renderDrawer(): void {
   hideTooltip();
@@ -82,6 +156,192 @@ export function renderDrawer(): void {
   if (!host) return;
   if (state.activeDrawer === 'none') {
     host.innerHTML = '';
+    return;
+  }
+
+  if (state.activeDrawer === 'versions') {
+    const sel = state.selectedVersionDetail && state.selectedVersionDetail.meta.id === state.selectedVersionId
+      ? state.selectedVersionDetail
+      : null;
+    const verdict = sel?.meta.verdict || 'unreviewed';
+    const tab = state.versionInspectTab;
+    const timelineSummary = sel
+      ? [
+          `Title: ${sel.story.title}`,
+          `Revision: ${sel.meta.storyRevision}`,
+          `Timelines (${sel.story.timelines.length}): ${sel.story.timelines.map((t) => t.title).join(', ') || 'none'}`,
+          `Nodes (${sel.story.nodes.length}):`,
+          ...sel.story.nodes.map((n) => `  • [${n.kind}] ${n.title}${n.timelineId ? ` (${n.timelineId} @ ${Math.round(n.timelineT)}%)` : ' (floating)'}`),
+          `Edges: ${sel.story.edges.length} · Clusters: ${sel.story.clusters.length}`,
+        ].join('\n')
+      : '';
+    const tabBody = !sel
+      ? ''
+      : tab === 'draft'
+        ? (sel.draft?.trim() || 'No materialised draft attached yet. Host AI saves draft.md here at the end of Phase 2.')
+        : tab === 'ir'
+          ? (sel.storyIR?.trim() || 'No Story IR attached yet. Host AI saves story_ir.md here at the end of Phase 1.')
+          : timelineSummary;
+
+    host.innerHTML = `
+      <div class="inline-drawer drawer-versions">
+        <div class="drawer-header">
+          <span>Versions (${state.versions.length})</span>
+          <div class="row" style="gap:4px">
+            <button class="icon-btn" id="btn-versions-refresh" data-kit-tooltip="Refresh versions" aria-label="Refresh versions">${icons.refresh(13)}</button>
+            <button class="icon-btn" id="drawer-close" aria-label="Close versions">${icons.close(14)}</button>
+          </div>
+        </div>
+        <div class="drawer-body">
+          ${state.versionsLoading ? `<div style="font-size:12px;color:var(--ui-text-muted)">Loading versions…</div>` : ''}
+          ${state.versionsError ? `<div style="font-size:12px;color:var(--ui-danger)">${escapeHtml(state.versionsError)}</div>` : ''}
+          ${!state.versionsLoading && state.versions.length === 0 ? `
+            <div style="font-size:12px;color:var(--ui-text-muted);line-height:1.45">
+              No saved versions yet. Every Materialise run automatically saves an immutable snapshot of your Sacred Timeline, Story IR, and draft here.
+            </div>
+          ` : `
+            <div class="version-list" id="version-list">
+              ${state.versions.map((v) => {
+                const kindLabel = v.kind === 'safety_restore'
+                  ? 'Pre-restore safety'
+                  : (v.targetFormat ? v.targetFormat.replace(/_/g, ' ') : 'materialise');
+                const when = v.createdAt ? new Date(v.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+                return `
+                  <button class="version-row ${v.id === state.selectedVersionId ? 'active' : ''}" data-version-id="${escapeHtml(v.id)}" type="button">
+                    <div style="min-width:0;overflow:hidden">
+                      <div style="font-weight:700;font-size:12px">${escapeHtml(v.id)} · ${escapeHtml(kindLabel)}</div>
+                      <div style="font-size:11px;color:var(--ui-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${v.nodeCount} ${v.nodeCount === 1 ? 'node' : 'nodes'}${when ? ` · ${escapeHtml(when)}` : ''}</div>
+                    </div>
+                    <span class="verdict-pill verdict-${escapeHtml(v.verdict)}">${verdictLabel(v.verdict)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
+          ${sel ? `
+            <div class="section-divider"></div>
+            <div class="field">
+              <label>Verdict for ${escapeHtml(sel.meta.id)}</label>
+              <div class="verdict-btn-row" id="verdict-btn-row">
+                ${(['unreviewed', 'accepted', 'partial', 'rejected'] as VersionVerdict[]).map((v) => `
+                  <button class="verdict-btn ${verdict === v ? 'active' : ''}" data-verdict="${v}" type="button">${verdictLabel(v)}</button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="field">
+              <label for="ver-review-notes">Review Notes</label>
+              <textarea id="ver-review-notes" rows="2" placeholder="Why was this version kept, partially used, or discarded?">${escapeHtml(sel.meta.reviewNotes || '')}</textarea>
+              <div class="row" style="justify-content:flex-end">
+                <button class="btn-primary" id="btn-ver-save-review" type="button">${icons.check(13)}<span>Save Review</span></button>
+              </div>
+            </div>
+            <div class="field">
+              <div class="version-tabs">
+                <button class="version-tab ${tab === 'draft' ? 'active' : ''}" data-vtab="draft" type="button">Draft${sel.meta.hasDraft ? ' ✓' : ''}</button>
+                <button class="version-tab ${tab === 'ir' ? 'active' : ''}" data-vtab="ir" type="button">Story IR${sel.meta.hasStoryIR ? ' ✓' : ''}</button>
+                <button class="version-tab ${tab === 'timeline' ? 'active' : ''}" data-vtab="timeline" type="button">Timeline</button>
+              </div>
+              <div class="version-doc-preview" id="ver-doc-preview">${escapeHtml(tabBody)}</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button class="btn-secondary" id="btn-ver-restore" style="flex:1" type="button">${icons.history(13)}<span>Restore Timeline</span></button>
+              <button class="btn-danger" id="btn-ver-delete" type="button">${icons.trash(13)}<span>${state.versionDeleteConfirmId === sel.meta.id ? 'Confirm Delete' : 'Delete'}</span></button>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('drawer-close')?.addEventListener('click', () => {
+      state.activeDrawer = 'none';
+      state.versionDeleteConfirmId = null;
+      renderDrawer();
+    });
+    document.getElementById('btn-versions-refresh')?.addEventListener('click', () => void loadVersionsList(false));
+    host.querySelectorAll('[data-version-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const vid = (el as HTMLElement).dataset.versionId!;
+        void loadVersionDetail(vid);
+      });
+    });
+
+    if (sel) {
+      let pendingVerdict: VersionVerdict = sel.meta.verdict;
+      host.querySelectorAll('[data-verdict]').forEach((el) => {
+        el.addEventListener('click', () => {
+          pendingVerdict = ((el as HTMLElement).dataset.verdict || 'unreviewed') as VersionVerdict;
+          host.querySelectorAll('[data-verdict]').forEach((b) => {
+            b.classList.toggle('active', (b as HTMLElement).dataset.verdict === pendingVerdict);
+          });
+        });
+      });
+      host.querySelectorAll('[data-vtab]').forEach((el) => {
+        el.addEventListener('click', () => {
+          state.versionInspectTab = ((el as HTMLElement).dataset.vtab || 'draft') as 'draft' | 'ir' | 'timeline';
+          renderDrawer();
+        });
+      });
+      document.getElementById('btn-ver-save-review')?.addEventListener('click', async () => {
+        const notes = (document.getElementById('ver-review-notes') as HTMLTextAreaElement | null)?.value || '';
+        try {
+          const res = await callTool<{ meta: VersionMeta }>('story_versions', {
+            action: 'review',
+            story_dir: state.story.folderPath,
+            version_id: sel.meta.id,
+            verdict: pendingVerdict,
+            review_notes: notes,
+          });
+          if (res?.meta) {
+            state.selectedVersionDetail = { ...sel, meta: res.meta };
+            state.versions = state.versions.map((v) => (v.id === res.meta.id ? res.meta : v));
+          }
+          renderDrawer();
+          showStatus(`Saved ${verdictLabel(pendingVerdict).toLowerCase()} review for ${sel.meta.id}.`, 2400);
+        } catch (err: any) {
+          showStatus(`Review save failed: ${err?.message || String(err)}`, 4000);
+        }
+      });
+      document.getElementById('btn-ver-restore')?.addEventListener('click', async () => {
+        try {
+          const res = await callTool<{ story?: Story; safety_version?: VersionMeta }>('story_versions', {
+            action: 'restore',
+            story_dir: state.story.folderPath,
+            version_id: sel.meta.id,
+          });
+          if (res?.story) {
+            state.story = res.story;
+            ensureSkillBindings();
+            uiHooks.renderAll();
+          }
+          await loadVersionsList(false);
+          const safetyId = res?.safety_version?.id ? ` (saved safety snapshot ${res.safety_version.id})` : '';
+          showStatus(`Restored timeline from ${sel.meta.id}${safetyId}.`, 4500);
+        } catch (err: any) {
+          showStatus(`Restore failed: ${err?.message || String(err)}`, 4500);
+        }
+      });
+      document.getElementById('btn-ver-delete')?.addEventListener('click', async () => {
+        if (state.versionDeleteConfirmId !== sel.meta.id) {
+          state.versionDeleteConfirmId = sel.meta.id;
+          renderDrawer();
+          return;
+        }
+        try {
+          await callTool('story_versions', {
+            action: 'delete',
+            story_dir: state.story.folderPath,
+            version_id: sel.meta.id,
+          });
+          state.versionDeleteConfirmId = null;
+          state.selectedVersionId = null;
+          state.selectedVersionDetail = null;
+          await loadVersionsList(true);
+          showStatus(`Deleted version ${sel.meta.id}.`, 2400);
+        } catch (err: any) {
+          showStatus(`Delete failed: ${err?.message || String(err)}`, 4000);
+        }
+      });
+    }
     return;
   }
 

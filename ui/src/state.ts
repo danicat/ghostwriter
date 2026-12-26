@@ -45,6 +45,8 @@ import {
   Story,
   StoryNode,
   StorySummary,
+  VersionDetail,
+  VersionMeta,
   WorkspaceInfo,
 } from './types';
 import { BranchPreview, Camera } from './canvas';
@@ -52,6 +54,7 @@ import { BranchPreview, Camera } from './canvas';
 export type DrawerKind =
   | 'none'
   | 'stories'
+  | 'versions'
   | 'picker'
   | 'inspector'
   | 'materialise'
@@ -142,6 +145,14 @@ export const state = {
   materialiseCustom: '',
   materialiseInstructions: '',
   materialiseOutput: '',
+
+  versions: [] as VersionMeta[],
+  versionsLoading: false,
+  versionsError: '',
+  selectedVersionId: null as string | null,
+  selectedVersionDetail: null as VersionDetail | null,
+  versionInspectTab: 'draft' as 'draft' | 'ir' | 'timeline',
+  versionDeleteConfirmId: null as string | null,
 
   hostCanMessage: false,
   hostCanContext: false,

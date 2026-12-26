@@ -772,6 +772,18 @@ func (s *Store) WriteMaterialiseManifest(st *Story, req MaterialiseRequest) (*Ma
 	}
 
 	manifestPath := filepath.Join(storyDir, ManifestFileName)
+	snapMeta, err := s.CreateVersionSnapshot(st, CreateVersionOptions{
+		Kind:         VersionKindMaterialise,
+		TargetFormat: format,
+		CustomFormat: strings.TrimSpace(req.CustomFormat),
+		OutputPath:   strings.TrimSpace(req.OutputPath),
+		Manifest:     manifest,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("create materialise version snapshot: %w", err)
+	}
+	manifest.VersionID = snapMeta.ID
+
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal materialise manifest: %w", err)

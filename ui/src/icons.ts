@@ -103,6 +103,7 @@ export const icons = {
   arc: (s = 16) => iconWrap('<path d="M4 17 C 6 6, 18 6, 20 17" stroke-dasharray="3 2.5"/><polyline points="17 14 20 17 22 13"/>', s),
   task: (s = 16) => iconWrap('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>', s),
   exportImage: (s = 16) => iconWrap('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>', s),
+  history: (s = 16) => iconWrap('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>', s),
 };
 
 export function kindIcon(kind: string, size = 14): string {

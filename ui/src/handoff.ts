@@ -114,7 +114,7 @@ export async function handleMaterialiseSubmit(): Promise<void> {
   try {
     showStatus('Writing materialise manifest…', 0);
     const activeSkills = storySkills();
-    const res = await callTool<{ story?: Story; manifestPath: string; manifestResourceUri?: string; manifest: any }>('app_materialise', {
+    const res = await callTool<{ story?: Story; versionId?: string; manifestPath: string; manifestResourceUri?: string; manifest: any }>('app_materialise', {
       story: state.story,
       baseRevision: state.story.revision || 0,
       targetFormat: state.materialiseFormat,
@@ -133,6 +133,10 @@ export async function handleMaterialiseSubmit(): Promise<void> {
     const formatLabel = state.materialiseFormat === 'custom' && state.materialiseCustom.trim()
       ? state.materialiseCustom.trim()
       : state.materialiseFormat.replace('_', ' ');
+    const versionId = res.versionId || res.manifest?.versionId || '';
+    const versionInstructions = versionId
+      ? ` Snapshot ${versionId} was auto-saved under versions/${versionId}/. Persist Phase 1 Story IR and Phase 2 draft into this snapshot by calling story_versions(action="save_output", story_dir="${state.story.folderPath}", version_id="${versionId}", story_ir="<phase 1 IR markdown>", draft="<phase 2 draft markdown>", output_path="<saved draft path>").`
+      : '';
     const assetCount = res.manifest?.assets?.length || 0;
     const pendingTaskCount = res.manifest?.pendingTasks?.length || 0;
     const resolved: Array<{ name: string; path?: string }> = res.manifest?.resolvedSkills || [];
@@ -148,7 +152,7 @@ export async function handleMaterialiseSubmit(): Promise<void> {
     if (hasCitations) flagParts.push('preserve any note with citation:true verbatim (exact full quote, no paraphrasing)');
     if (hasCopyeditOnly) flagParts.push('treat any note with copyeditOnly:true at face value (fix typos/grammar only without changing tone, voice, or phrasing)');
     const flagInstructions = flagParts.length > 0 ? ` Editorial note flags: ${flagParts.join('; ')}.` : '';
-    const note = `Materialise "${state.story.title}" as a ${formatLabel}. Read materialise.json and every attached asset file listed in assets[], honouring timeline order, branches, clusters, and edge relationships (including node-to-node, cluster-to-node, node-to-cluster, and cluster-to-cluster links and dashed callback arcs).${flagInstructions}${taskInstructions}${skillInstructions}${state.materialiseInstructions.trim() ? ` Style notes: ${state.materialiseInstructions.trim()}` : ''}${state.materialiseOutput.trim() ? ` Save output to: ${state.materialiseOutput.trim()}` : ''}`;
+    const note = `Materialise "${state.story.title}" as a ${formatLabel}. Read materialise.json and every attached asset file listed in assets[], honouring timeline order, branches, clusters, and edge relationships (including node-to-node, cluster-to-node, node-to-cluster, and cluster-to-cluster links and dashed callback arcs).${flagInstructions}${taskInstructions}${skillInstructions}${versionInstructions}${state.materialiseInstructions.trim() ? ` Style notes: ${state.materialiseInstructions.trim()}` : ''}${state.materialiseOutput.trim() ? ` Save output to: ${state.materialiseOutput.trim()}` : ''}`;
     const envelope = buildCanonicalEnvelope(
       'Materialise',
       note,
