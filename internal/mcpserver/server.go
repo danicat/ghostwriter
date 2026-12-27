@@ -1475,10 +1475,10 @@ func (s *Server) registerModelTools() {
 	// 20. prepare_materialise
 	type prepareMaterialiseInput struct {
 		StoryDir      string               `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
-		TargetFormat  string               `json:"target_format" jsonschema:"Target output format (e.g. blog_post, short_story, poem, chapter, book, screenplay, play, outline, or custom)."`
+		TargetFormat  string               `json:"target_format,omitempty" jsonschema:"Target output format (e.g. blog_post, social_campaign, short_story, poem, chapter, book, screenplay, play, outline, or custom). Defaults to the saved defaultFormat setting when omitted."`
 		CustomFormat  string               `json:"custom_format,omitempty" jsonschema:"Custom format description when target_format is custom."`
 		Instructions  string               `json:"instructions,omitempty" jsonschema:"Optional style, tone, or pacing instructions."`
-		OutputPath    string               `json:"output_path,omitempty" jsonschema:"Optional suggested output file path or filename."`
+		OutputPath    string               `json:"output_path,omitempty" jsonschema:"Optional suggested output file path or output folder."`
 		SkillBindings *story.SkillBindings `json:"skill_bindings,omitempty" jsonschema:"Optional updated scoped skill bindings to persist before writing materialise.json."`
 	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
@@ -1525,7 +1525,7 @@ func (s *Server) registerModelTools() {
 		VersionID   string  `json:"version_id,omitempty" jsonschema:"Version ID (e.g. v001) required for get, save_output, review, restore, and delete."`
 		StoryIR     *string `json:"story_ir,omitempty" jsonschema:"For save_output: Phase 1 Story IR Markdown to persist in versions/<version_id>/story_ir.md."`
 		Draft       *string `json:"draft,omitempty" jsonschema:"For save_output: Phase 2 materialised draft Markdown to persist in versions/<version_id>/draft.md."`
-		OutputPath  *string `json:"output_path,omitempty" jsonschema:"For save_output: optional rendered draft file path on disk."`
+		OutputPath  *string `json:"output_path,omitempty" jsonschema:"For save_output: optional rendered draft file path or output folder on disk."`
 		Verdict     string  `json:"verdict,omitempty" jsonschema:"For review: unreviewed, accepted, partial, or rejected."`
 		ReviewNotes *string `json:"review_notes,omitempty" jsonschema:"For review: justification notes explaining why a version was kept, partially used, or discarded."`
 	}

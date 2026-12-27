@@ -753,6 +753,7 @@ export function renderSettingsBody(): void {
         </div>
         <select id="pref-format" class="input">
           <option value="blog_post" ${savedFmt === 'blog_post' ? 'selected' : ''}>Blog Post</option>
+          <option value="social_campaign" ${savedFmt === 'social_campaign' ? 'selected' : ''}>Social Campaign</option>
           <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
           <option value="poem" ${savedFmt === 'poem' ? 'selected' : ''}>Poem</option>
           <option value="chapter" ${savedFmt === 'chapter' ? 'selected' : ''}>Chapter</option>

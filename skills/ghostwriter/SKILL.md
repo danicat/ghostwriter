@@ -63,7 +63,7 @@ Never run Materialise as one flat pass that loads raw canvas dumps, assets, and 
     - `citation: true`: verbatim lock (exact full quote, zero paraphrasing or trimming).
     - `copyeditOnly: true`: face-value lock (grammar/typo fixes only; keep tone and phrasing intact).
 - **Output**:
-  1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `image` cards, plus explicit verbatim/copyedit locks).
+  1. A clean **Story IR** (plain-English narrative beats in timeline/branch/arc order, with visual asset placements for `heroRelPath` and `image`/`video` cards, plus explicit verbatim/copyedit locks). When `targetFormat` is `social_campaign`, distill the canvas graph (`timelines`, `clusters`, `edges`, `assets`) into clean day-by-day campaign beats paired with their source asset paths (`<storyDir>/assets/...`), without leaking raw canvas dumps.
   2. Respect `skillBindings` (`preActivate` loaded once before reading cards, `byCardType` activated per card kind, and `review` run in Phase 3 after drafting).
   3. A **quarantined evidence/B-roll ledger** (raw citations, URLs, spec details, and background facts kept separate from the narrative beats).
   4. If `materialise.json` includes `versionId`, persist Phase 1 Story IR into the immutable snapshot with `story_versions(action="save_output", story_dir=..., version_id=<versionId>, story_ir=...)`.
@@ -71,7 +71,10 @@ Never run Materialise as one flat pass that loads raw canvas dumps, assets, and 
 #### Phase 2: Blind Voice Draft (Fresh Isolated Context)
 - **Inputs**: **ONLY** the Phase 1 Story IR, verbatim/copyedit locks, target format (`targetFormat` / `customFormat`) and `instructions`, active clarity/voice skills from `resolvedSkills[]` (such as `plain-english` and `my-voice`, fresh-read via `read_file`), and optionally 2-3 curated workspace excerpts matching the target form.
 - **Strict isolation**: This writer NEVER sees raw `materialise.json`, raw spec dumps, or unflagged research cards.
-- **Output**: Save the finished draft to disk (`outputPath` if specified, otherwise `<storyDir>/<storySlug>-<targetFormat>.md`). If `materialise.json` includes `versionId`, persist the rendered draft into the snapshot with `story_versions(action="save_output", story_dir=..., version_id=<versionId>, draft=..., output_path=...)`. Do **not** run `fog`, `slop`, or `vale` in Ghostwriter.
+- **Output**:
+  - For single-document formats (`blog_post`, `short_story`, etc.): save the finished draft to disk (`outputPath` if specified, otherwise `<storyDir>/<storySlug>-<targetFormat>.md`) and persist it into the snapshot with `story_versions(action="save_output", story_dir=..., version_id=<versionId>, draft=..., output_path=...)`.
+  - For `social_campaign`: write one individual Markdown post per beat into `<outputPath>/<NN>-<slug>.md` (default `<storyDir>/posts/`), copy each post's paired image or video into `<outputPath>` and reference it with a local relative link (`./<asset-file>`) so any output folder is self-contained, and save a concise campaign index (listing each post file and its paired media) normally via `story_versions(action="save_output", story_dir=..., version_id=<versionId>, draft=<campaign index markdown>, output_path=<postsDir>)`.
+  - Do **not** run `fog`, `slop`, or `vale` in Ghostwriter.
 
 #### Phase 3: Optional Cold-Reader Marginalia & Speedgrapher Handoff (Fresh Isolated Context)
 - **Inputs**: **ONLY** the rendered draft from Phase 2 plus a 1-line reader floor (who the reader is and what they know).
@@ -80,4 +83,5 @@ Never run Materialise as one flat pass that loads raw canvas dumps, assets, and 
   Allowed tags: `[LOST]`, `[SKIMMING]`, `[SPEC-DUMP]`, `[META]`, and positive `[WANT MORE]` sparks.
 - **Handoff**:
   - If `open_speedgrapher` is available in this session, call `open_speedgrapher(workspace=<active workspace>, path=<draft path>, mode="reviewer")` (or `"editor"`) so the user can review the marginalia and polish the draft in Speedgrapher.
+  - For `social_campaign`, add brief inline review notes across the generated post files on disk (staying concise per post), open the first post `.md` file in Speedgrapher when installed (never pass a folder path to `open_speedgrapher`), and list all generated post files in chat.
   - If Speedgrapher is **not** installed, skip `open_speedgrapher` cleanly, link the saved Markdown file in chat, and keep standalone Ghostwriter working without errors.

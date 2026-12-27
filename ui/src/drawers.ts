@@ -428,6 +428,7 @@ export function renderDrawer(): void {
   if (state.activeDrawer === 'materialise') {
     const formats = [
       ['blog_post', 'Blog Post'],
+      ['social_campaign', 'Social Campaign'],
       ['short_story', 'Short Story'],
       ['poem', 'Poem'],
       ['chapter', 'Chapter'],
@@ -437,6 +438,7 @@ export function renderDrawer(): void {
       ['outline', 'Outline'],
       ['custom', 'Custom'],
     ];
+    const isSocialCampaign = state.materialiseFormat === 'social_campaign';
     host.innerHTML = `
       <div class="inline-drawer drawer-materialise">
         <div class="drawer-header">
@@ -479,8 +481,8 @@ export function renderDrawer(): void {
             <textarea id="mat-instructions" placeholder="Voice, tone, POV, pacing, or anything Host AI should emphasise…">${escapeHtml(state.materialiseInstructions)}</textarea>
           </div>
           <div class="field">
-            <label>Output File Name (optional)</label>
-            <input id="mat-output" type="text" placeholder="e.g. draft.md" value="${escapeHtml(state.materialiseOutput)}"/>
+            <label>${isSocialCampaign ? 'Output Folder (optional)' : 'Output File Name (optional)'}</label>
+            <input id="mat-output" type="text" placeholder="${isSocialCampaign ? 'e.g. posts/' : 'e.g. draft.md'}" value="${escapeHtml(state.materialiseOutput)}"/>
           </div>
           <button class="btn-primary" id="btn-run-materialise">${icons.materialise(15)}<span>Send to Host AI to Materialise</span></button>
         </div>

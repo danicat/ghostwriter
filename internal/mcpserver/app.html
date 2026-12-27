@@ -2635,6 +2635,7 @@ container holding the app. Specify either width or maxWidth, and either height o
         </div>
         <select id="pref-format" class="input">
           <option value="blog_post" ${c==="blog_post"?"selected":""}>Blog Post</option>
+          <option value="social_campaign" ${c==="social_campaign"?"selected":""}>Social Campaign</option>
           <option value="short_story" ${c==="short_story"?"selected":""}>Short Story</option>
           <option value="poem" ${c==="poem"?"selected":""}>Poem</option>
           <option value="chapter" ${c==="chapter"?"selected":""}>Chapter</option>
@@ -2719,7 +2720,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           `:""}
         </div>
       </div>
-    `,document.getElementById("drawer-close")?.addEventListener("click",()=>{r.activeDrawer="none",r.versionDeleteConfirmId=null,ye()}),document.getElementById("btn-versions-refresh")?.addEventListener("click",()=>void Io(!1)),e.querySelectorAll("[data-version-id]").forEach(a=>{a.addEventListener("click",()=>{const c=a.dataset.versionId;Wr(c)})}),t){let a=t.meta.verdict;e.querySelectorAll("[data-verdict]").forEach(c=>{c.addEventListener("click",()=>{a=c.dataset.verdict||"unreviewed",e.querySelectorAll("[data-verdict]").forEach(l=>{l.classList.toggle("active",l.dataset.verdict===a)})})}),e.querySelectorAll("[data-vtab]").forEach(c=>{c.addEventListener("click",()=>{r.versionInspectTab=c.dataset.vtab||"draft",ye()})}),document.getElementById("btn-ver-save-review")?.addEventListener("click",async()=>{const c=document.getElementById("ver-review-notes")?.value||"";try{const l=await we("story_versions",{action:"review",story_dir:r.story.folderPath,version_id:t.meta.id,verdict:a,review_notes:c});l?.meta&&(r.selectedVersionDetail={...t,meta:l.meta},r.versions=r.versions.map(d=>d.id===l.meta.id?l.meta:d)),ye(),oe(`Saved ${Er(a).toLowerCase()} review for ${t.meta.id}.`,2400)}catch(l){oe(`Review save failed: ${l?.message||String(l)}`,4e3)}}),document.getElementById("btn-ver-add-timeline")?.addEventListener("click",()=>{const c=t.meta.targetFormat?` (${t.meta.targetFormat.replace(/_/g," ")})`:"",l=D.addNodeToCanvas({kind:"version",versionId:t.meta.id,title:`Version ${t.meta.id}${c}`,body:t.meta.reviewNotes||"",timelineId:"main"},!0);oe(`Added ${t.meta.id} to Sacred Timeline. Add extraction notes in the inspector.`,3200);const d=document.getElementById("ins-body");d&&r.selectedNodeId===l.id&&d.focus()}),document.getElementById("btn-ver-restore")?.addEventListener("click",async()=>{try{const c=await we("story_versions",{action:"restore",story_dir:r.story.folderPath,version_id:t.meta.id});c?.story&&(r.story=c.story,It(),D.renderAll()),await Io(!1);const l=c?.safety_version?.id?` (saved safety snapshot ${c.safety_version.id})`:"";oe(`Restored timeline from ${t.meta.id}${l}.`,4500)}catch(c){oe(`Restore failed: ${c?.message||String(c)}`,4500)}}),document.getElementById("btn-ver-delete")?.addEventListener("click",async()=>{if(r.versionDeleteConfirmId!==t.meta.id){r.versionDeleteConfirmId=t.meta.id,ye();return}try{await we("story_versions",{action:"delete",story_dir:r.story.folderPath,version_id:t.meta.id}),r.versionDeleteConfirmId=null,r.selectedVersionId=null,r.selectedVersionDetail=null,await Io(!0),oe(`Deleted version ${t.meta.id}.`,2400)}catch(c){oe(`Delete failed: ${c?.message||String(c)}`,4e3)}})}return}if(r.activeDrawer==="materialise"){const t=[["blog_post","Blog Post"],["short_story","Short Story"],["poem","Poem"],["chapter","Chapter"],["book","Book"],["screenplay","Screenplay"],["play","Stage Play"],["outline","Outline"],["custom","Custom"]];e.innerHTML=`
+    `,document.getElementById("drawer-close")?.addEventListener("click",()=>{r.activeDrawer="none",r.versionDeleteConfirmId=null,ye()}),document.getElementById("btn-versions-refresh")?.addEventListener("click",()=>void Io(!1)),e.querySelectorAll("[data-version-id]").forEach(a=>{a.addEventListener("click",()=>{const c=a.dataset.versionId;Wr(c)})}),t){let a=t.meta.verdict;e.querySelectorAll("[data-verdict]").forEach(c=>{c.addEventListener("click",()=>{a=c.dataset.verdict||"unreviewed",e.querySelectorAll("[data-verdict]").forEach(l=>{l.classList.toggle("active",l.dataset.verdict===a)})})}),e.querySelectorAll("[data-vtab]").forEach(c=>{c.addEventListener("click",()=>{r.versionInspectTab=c.dataset.vtab||"draft",ye()})}),document.getElementById("btn-ver-save-review")?.addEventListener("click",async()=>{const c=document.getElementById("ver-review-notes")?.value||"";try{const l=await we("story_versions",{action:"review",story_dir:r.story.folderPath,version_id:t.meta.id,verdict:a,review_notes:c});l?.meta&&(r.selectedVersionDetail={...t,meta:l.meta},r.versions=r.versions.map(d=>d.id===l.meta.id?l.meta:d)),ye(),oe(`Saved ${Er(a).toLowerCase()} review for ${t.meta.id}.`,2400)}catch(l){oe(`Review save failed: ${l?.message||String(l)}`,4e3)}}),document.getElementById("btn-ver-add-timeline")?.addEventListener("click",()=>{const c=t.meta.targetFormat?` (${t.meta.targetFormat.replace(/_/g," ")})`:"",l=D.addNodeToCanvas({kind:"version",versionId:t.meta.id,title:`Version ${t.meta.id}${c}`,body:t.meta.reviewNotes||"",timelineId:"main"},!0);oe(`Added ${t.meta.id} to Sacred Timeline. Add extraction notes in the inspector.`,3200);const d=document.getElementById("ins-body");d&&r.selectedNodeId===l.id&&d.focus()}),document.getElementById("btn-ver-restore")?.addEventListener("click",async()=>{try{const c=await we("story_versions",{action:"restore",story_dir:r.story.folderPath,version_id:t.meta.id});c?.story&&(r.story=c.story,It(),D.renderAll()),await Io(!1);const l=c?.safety_version?.id?` (saved safety snapshot ${c.safety_version.id})`:"";oe(`Restored timeline from ${t.meta.id}${l}.`,4500)}catch(c){oe(`Restore failed: ${c?.message||String(c)}`,4500)}}),document.getElementById("btn-ver-delete")?.addEventListener("click",async()=>{if(r.versionDeleteConfirmId!==t.meta.id){r.versionDeleteConfirmId=t.meta.id,ye();return}try{await we("story_versions",{action:"delete",story_dir:r.story.folderPath,version_id:t.meta.id}),r.versionDeleteConfirmId=null,r.selectedVersionId=null,r.selectedVersionDetail=null,await Io(!0),oe(`Deleted version ${t.meta.id}.`,2400)}catch(c){oe(`Delete failed: ${c?.message||String(c)}`,4e3)}})}return}if(r.activeDrawer==="materialise"){const t=[["blog_post","Blog Post"],["social_campaign","Social Campaign"],["short_story","Short Story"],["poem","Poem"],["chapter","Chapter"],["book","Book"],["screenplay","Screenplay"],["play","Stage Play"],["outline","Outline"],["custom","Custom"]],n=r.materialiseFormat==="social_campaign";e.innerHTML=`
       <div class="inline-drawer drawer-materialise">
         <div class="drawer-header">
           <span>Materialise Narrative</span>
@@ -2729,8 +2730,8 @@ container holding the app. Specify either width or maxWidth, and either height o
           <div class="field">
             <label>Output Format</label>
             <div class="format-grid">
-              ${t.map(([n,o])=>`
-                <button class="format-chip ${r.materialiseFormat===n?"active":""}" data-fmt="${n}">${o}</button>
+              ${t.map(([o,i])=>`
+                <button class="format-chip ${r.materialiseFormat===o?"active":""}" data-fmt="${o}">${i}</button>
               `).join("")}
             </div>
           </div>
@@ -2740,11 +2741,11 @@ container holding the app. Specify either width or maxWidth, and either height o
               <input id="mat-custom" type="text" placeholder="e.g. Technical blog post, podcast episode" value="${se(r.materialiseCustom)}"/>
             </div>
           `:""}
-          ${(()=>{const n=It(),o=(n.preActivate||[]).length,i=Object.values(n.byCardType||{}).reduce((c,l)=>c+(l?.length||0),0),s=(n.review||[]).length;return`
+          ${(()=>{const o=It(),i=(o.preActivate||[]).length,s=Object.values(o.byCardType||{}).reduce((l,d)=>l+(d?.length||0),0),a=(o.review||[]).length;return`
               <div class="field">
                 <label>Scoped Skills (${Qo().length} active)</label>
                 <div class="row" style="align-items:center;justify-content:space-between;gap:8px">
-                  <span style="font-size:11px;color:var(--ui-text-muted)">Pre: ${o} · Cards: ${i} · Review: ${s}</span>
+                  <span style="font-size:11px;color:var(--ui-text-muted)">Pre: ${i} · Cards: ${s} · Review: ${a}</span>
                   <button class="btn-secondary" id="btn-mat-setup-skills" type="button">${ee.skills(13)}<span>Setup Skills</span></button>
                 </div>
               </div>
@@ -2754,13 +2755,13 @@ container holding the app. Specify either width or maxWidth, and either height o
             <textarea id="mat-instructions" placeholder="Voice, tone, POV, pacing, or anything Host AI should emphasise…">${se(r.materialiseInstructions)}</textarea>
           </div>
           <div class="field">
-            <label>Output File Name (optional)</label>
-            <input id="mat-output" type="text" placeholder="e.g. draft.md" value="${se(r.materialiseOutput)}"/>
+            <label>${n?"Output Folder (optional)":"Output File Name (optional)"}</label>
+            <input id="mat-output" type="text" placeholder="${n?"e.g. posts/":"e.g. draft.md"}" value="${se(r.materialiseOutput)}"/>
           </div>
           <button class="btn-primary" id="btn-run-materialise">${ee.materialise(15)}<span>Send to Host AI to Materialise</span></button>
         </div>
       </div>
-    `,document.getElementById("drawer-close")?.addEventListener("click",()=>{r.activeDrawer="none",ye()}),e.querySelectorAll(".format-chip").forEach(n=>{n.addEventListener("click",()=>{r.materialiseFormat=n.dataset.fmt||"short_story",ye()})}),document.getElementById("btn-mat-setup-skills")?.addEventListener("click",()=>void D.openSkillsModal()),document.getElementById("mat-custom")?.addEventListener("input",n=>{r.materialiseCustom=n.target.value}),document.getElementById("mat-instructions")?.addEventListener("input",n=>{r.materialiseInstructions=n.target.value}),document.getElementById("mat-output")?.addEventListener("input",n=>{r.materialiseOutput=n.target.value}),document.getElementById("btn-run-materialise")?.addEventListener("click",()=>void dx());return}if(r.activeDrawer==="stories"){const t=r.stories.map(o=>o.folderPath===r.story.folderPath?{...o,title:r.story.title,nodeCount:r.story.nodes.length,updatedAt:r.story.updatedAt}:o);e.innerHTML=`
+    `,document.getElementById("drawer-close")?.addEventListener("click",()=>{r.activeDrawer="none",ye()}),e.querySelectorAll(".format-chip").forEach(o=>{o.addEventListener("click",()=>{r.materialiseFormat=o.dataset.fmt||"short_story",ye()})}),document.getElementById("btn-mat-setup-skills")?.addEventListener("click",()=>void D.openSkillsModal()),document.getElementById("mat-custom")?.addEventListener("input",o=>{r.materialiseCustom=o.target.value}),document.getElementById("mat-instructions")?.addEventListener("input",o=>{r.materialiseInstructions=o.target.value}),document.getElementById("mat-output")?.addEventListener("input",o=>{r.materialiseOutput=o.target.value}),document.getElementById("btn-run-materialise")?.addEventListener("click",()=>void dx());return}if(r.activeDrawer==="stories"){const t=r.stories.map(o=>o.folderPath===r.story.folderPath?{...o,title:r.story.title,nodeCount:r.story.nodes.length,updatedAt:r.story.updatedAt}:o);e.innerHTML=`
       <div class="inline-drawer drawer-left">
         <div class="drawer-header">
           <span>Stories</span>

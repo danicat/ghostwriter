@@ -1348,3 +1348,120 @@ func TestStoryVersionsToolLifecycleAndConfinement(t *testing.T) {
 		t.Fatalf("expected prepare_materialise with deleted v001 to fail fast, got %#v", badMat)
 	}
 }
+
+func TestSocialCampaignPrepareMaterialise(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+	ws := t.TempDir()
+
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter failed: err=%v res=%#v", err, openRes)
+	}
+	storyDir := openRes.StructuredContent.(map[string]any)["story"].(map[string]any)["folderPath"].(string)
+
+	for _, beat := range []struct {
+		title string
+		tPos  float64
+	}{
+		{"Day 1: Launch Announcement", 20},
+		{"Day 2: Inside the Tree Layout", 65},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name: "add_story_node",
+			Arguments: map[string]any{
+				"story_dir":   storyDir,
+				"kind":        "note",
+				"title":       beat.title,
+				"body":        "Post outline for " + beat.title,
+				"timeline_id": "main",
+				"timeline_t":  beat.tPos,
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("add_story_node(%q) failed: err=%v res=%#v", beat.title, err, res)
+		}
+	}
+
+	matRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "prepare_materialise",
+		Arguments: map[string]any{
+			"story_dir":     storyDir,
+			"target_format": "social_campaign",
+			"output_path":   "posts/",
+		},
+	})
+	if err != nil || matRes.IsError {
+		t.Fatalf("prepare_materialise(social_campaign) failed: err=%v res=%#v", err, matRes)
+	}
+	matMap := matRes.StructuredContent.(map[string]any)
+	manifestMap := matMap["manifest"].(map[string]any)
+	if manifestMap["targetFormat"] != "social_campaign" || manifestMap["outputPath"] != "posts/" {
+		t.Fatalf("unexpected social_campaign manifest: targetFormat=%#v outputPath=%#v", manifestMap["targetFormat"], manifestMap["outputPath"])
+	}
+	if matMap["version_id"].(string) != "v001" {
+		t.Fatalf("expected uniform snapshot v001, got %#v", matMap["version_id"])
+	}
+
+	// Verify uniform story_versions save_output + get works cleanly for social_campaign
+	saveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "story_versions",
+		Arguments: map[string]any{
+			"action":      "save_output",
+			"story_dir":   storyDir,
+			"version_id":  "v001",
+			"story_ir":    "# Story IR\n- Day 1\n- Day 2",
+			"draft":       "# Campaign Index\n- 01-day-1.md\n- 02-day-2.md",
+			"output_path": "posts/",
+		},
+	})
+	if err != nil || saveRes.IsError {
+		t.Fatalf("story_versions(save_output) failed: err=%v res=%#v", err, saveRes)
+	}
+	getRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "story_versions",
+		Arguments: map[string]any{
+			"action":     "get",
+			"story_dir":  storyDir,
+			"version_id": "v001",
+		},
+	})
+	if err != nil || getRes.IsError {
+		t.Fatalf("story_versions(get) failed: err=%v res=%#v", err, getRes)
+	}
+	getMap := getRes.StructuredContent.(map[string]any)
+	if getMap["draft"].(string) == "" || getMap["story_ir"].(string) == "" {
+		t.Fatalf("expected uniform story_ir and draft in story_versions(get), got %#v", getMap)
+	}
+
+	// Verify update_settings(defaultFormat: "social_campaign") applies when target_format is omitted
+	updRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_settings",
+		Arguments: map[string]any{
+			"scope":     "workspace",
+			"workspace": ws,
+			"patch":     map[string]any{"defaultFormat": "social_campaign"},
+		},
+	})
+	if err != nil || updRes.IsError {
+		t.Fatalf("update_settings(social_campaign) failed: err=%v res=%#v", err, updRes)
+	}
+	matDefaultRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "prepare_materialise",
+		Arguments: map[string]any{
+			"story_dir": storyDir,
+		},
+	})
+	if err != nil || matDefaultRes.IsError {
+		t.Fatalf("prepare_materialise(default format) failed: err=%v res=%#v", err, matDefaultRes)
+	}
+	defaultManifest := matDefaultRes.StructuredContent.(map[string]any)["manifest"].(map[string]any)
+	if defaultManifest["targetFormat"] != "social_campaign" {
+		t.Fatalf("expected defaultFormat fallback social_campaign, got %#v", defaultManifest["targetFormat"])
+	}
+}
