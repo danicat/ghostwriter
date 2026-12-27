@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@a441266ae75fc141489abeb4ca0c4a0fc5c6057e
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@760d3d82eeabd2d9d0d38a9521838f3759b4a8e4 # v0.4.0
     with:
       cmd-path: ./cmd/ghostwriter
       binary-name: ghostwriter

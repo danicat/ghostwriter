@@ -35,13 +35,14 @@ permissions:
 
 jobs:
   ci-go:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@a441266ae75fc141489abeb4ca0c4a0fc5c6057e
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@760d3d82eeabd2d9d0d38a9521838f3759b4a8e4 # v0.4.0
     with:
       ui-dir: ui
       ui-build-cmd: "npm ci && npm test"
+      ui-browser-smoke-cmd: "npm run qa:smoke"
       html-bundle-path: internal/mcpserver/app.html
       check-launcher: true
-      kit-ref: a441266ae75fc141489abeb4ca0c4a0fc5c6057e
+      kit-ref: 760d3d82eeabd2d9d0d38a9521838f3759b4a8e4 # v0.4.0
 
   license-headers:
     name: Apache-2.0 license headers
