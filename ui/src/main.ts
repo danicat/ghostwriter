@@ -33,12 +33,15 @@ import {
 import {
   attachCanvasInteractions,
   CanvasState,
+  NODE_H,
+  NODE_W,
   renderCanvasSVG,
   resizeStorySpine,
   SPINE_X0,
   SPINE_Y,
   spineWidth,
 } from './canvas';
+import { computeFullCanvasBounds, computeVisualLayout, routeCanvasEdges } from './routing';
 import { brandLogoSVG, icons } from './icons';
 import {
   app,
@@ -276,25 +279,20 @@ function fitCanvas(): void {
   if (rect.width < 20 || rect.height < 20) return;
 
   const activeStory = activeDisplayStory();
-  let minX = SPINE_X0 - 40;
-  let maxX = SPINE_X0 + spineWidth(activeStory) + 100;
-  let minY = SPINE_Y - 170;
-  let maxY = SPINE_Y + 170;
+  const layout = computeVisualLayout(activeStory, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
+  const routed = routeCanvasEdges(activeStory, layout, NODE_W, NODE_H, SPINE_Y);
+  const fullBounds = computeFullCanvasBounds(activeStory, layout, routed);
 
-  for (const tl of activeStory.timelines) {
-    minY = Math.min(minY, SPINE_Y + tl.offsetY - 80);
-    maxY = Math.max(maxY, SPINE_Y + tl.offsetY + 80);
-  }
-  for (const n of activeStory.nodes) {
-    minX = Math.min(minX, n.x - 110);
-    maxX = Math.max(maxX, n.x + 110);
-    minY = Math.min(minY, n.y - 60);
-    maxY = Math.max(maxY, n.y + 60);
-  }
+  const padX = 28;
+  const padY = 28;
+  const minX = fullBounds.x1 - padX;
+  const maxX = fullBounds.x2 + padX;
+  const minY = fullBounds.y1 - padY;
+  const maxY = fullBounds.y2 + padY;
 
   const w = Math.max(300, maxX - minX);
   const h = Math.max(220, maxY - minY);
-  const scale = Math.max(0.4, Math.min(1.15, Math.min((rect.width - 40) / w, (rect.height - 60) / h)));
+  const scale = Math.max(0.2, Math.min(1.15, Math.min((rect.width - 24) / w, (rect.height - 28) / h)));
   state.camera.scale = scale;
   state.camera.x = (rect.width - w * scale) / 2 - minX * scale;
   state.camera.y = (rect.height - h * scale) / 2 - minY * scale;

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "test": "tsc --noEmit && npm run build",
-    "qa:smoke": "node --test inspector_test.mjs smoke_test.mjs"
+    "qa:smoke": "node --test inspector_test.mjs routing_test.mjs smoke_test.mjs"
   },
   "dependencies": {
     "@danicat/mcp-app-kit-ui": "https://github.com/danicat/mcp-app-kit/releases/download/v0.3.6/mcp-app-kit-ui-0.3.6.tgz",

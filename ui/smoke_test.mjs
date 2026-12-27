@@ -261,7 +261,7 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
   const report = await runContrastAudit({
     htmlPath,
     requireBrowser: true,
-    viewport: { width: 520, height: 820 },
+    viewport: { width: 500, height: 720 },
     screenshotsDir,
     screenshotPrefix: 'ghostwriter-contrast',
     applyAppThemeScript,

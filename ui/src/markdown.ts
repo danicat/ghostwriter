@@ -147,3 +147,27 @@ export function renderSafeMarkdown(markdown: string): string {
 
   return out.join('');
 }
+
+/**
+ * Strips raw Markdown syntax (`**`, `__`, `` ` ``, `#`, links, list/quote markers)
+ * into clean single-line plain text for canvas card body previews.
+ */
+export function stripMarkdownForPreview(markdown: string): string {
+  const src = String(markdown || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return '';
+  return src
+    // [label](url) -> label
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1')
+    // inline code `foo` -> foo
+    .replace(/`([^`\n]+)`/g, '$1')
+    // headings, blockquotes, list prefixes at line starts
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/gm, '')
+    // bold / italic markers
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1$2')
+    .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?:;])/g, '$1$2')
+    // collapse newlines & extra spaces
+    .replace(/\s+/g, ' ')
+    .trim();
+}

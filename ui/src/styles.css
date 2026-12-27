@@ -312,7 +312,7 @@ html, body {
   display: inline;
 }
 
-@container (max-width: 520px) {
+@container (max-width: 660px) {
   .btn-label {
     display: none;
   }

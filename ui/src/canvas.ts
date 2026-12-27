@@ -17,6 +17,8 @@
 import { EdgeStyle, Story, StoryNode, Timeline } from './types';
 import { kindIcon } from './icons';
 import { findNearestTimelineInBounds } from './inspector_helpers';
+import { stripMarkdownForPreview } from './markdown';
+import { computeVisualLayout, routeCanvasEdges } from './routing';
 
 export const SPINE_X0 = 120;
 export const SPINE_WIDTH = 960;
@@ -210,62 +212,62 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     </defs>
   `;
 
-  // 1. Cluster halos with draggable title anchor handle & optional timeline tether
-  const clusterBounds = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; cx: number; cy: number; halfW: number; halfH: number }>();
-  const clusterMarkup = story.clusters.map((cl) => {
-    const members = story.nodes.filter((n) => n.clusterId === cl.id);
-    if (members.length === 0) return '';
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of members) {
-      minX = Math.min(minX, n.x - NODE_W / 2 - 22);
-      minY = Math.min(minY, n.y - NODE_H / 2 - 34);
-      maxX = Math.max(maxX, n.x + NODE_W / 2 + 22);
-      maxY = Math.max(maxY, n.y + NODE_H / 2 + 22);
+  // Compute organic golden-ratio mind-map visual layout around the horizontal Sacred Timeline
+  const layout = computeVisualLayout(story, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
+  const effAxis = (tlId: string): number => layout.timelineAxis.get(tlId) ?? timelineY(story, tlId);
+  const alongCoord = (t: number): number => layout.spineOrigin + (Math.max(0, Math.min(100, t)) / 100) * layout.spineLength;
+  const anchorPoint = (tlId: string, t: number): { x: number; y: number } => {
+    let ax = alongCoord(t);
+    const br = layout.branches.get(tlId);
+    const tl = story.timelines.find((x) => x.id === tlId);
+    if (br && tl) {
+      if (t < tl.forkT - 2) {
+        return { x: ax, y: effAxis('main') };
+      }
+      ax = Math.max(br.runStartX + 12, Math.min(br.runEndX - 12, ax));
     }
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    clusterBounds.set(cl.id, {
-      minX,
-      minY,
-      maxX,
-      maxY,
-      cx,
-      cy,
-      halfW: (maxX - minX) / 2,
-      halfH: (maxY - minY) / 2,
-    });
+    return { x: ax, y: effAxis(tlId) };
+  };
+  const effNodePos = (n: StoryNode): { x: number; y: number } => layout.nodePos.get(n.id) ?? { x: n.x, y: n.y };
+
+  // 1. Soft organic mind-map cluster neighborhoods with draggable title handle & optional timeline tether
+  const clusterMarkup = story.clusters.map((cl) => {
+    const cb = layout.clusters.get(cl.id);
+    if (!cb) return '';
+    const { minX, minY, maxX, maxY, cx, cy, titleLabel, pillW } = cb;
     const color = safeColor(cl.color, '#C7D2FE');
     const isSel = cl.id === selectedClusterId;
     const isConnSrc = connectMode && cl.id === connectFromId;
     const isConnHoverTarget = connectMode && Boolean(connectFromId) && cl.id === hoverNodeId && cl.id !== connectFromId;
     const isConnHoverSource = connectMode && !connectFromId && cl.id === hoverNodeId;
-    const titleLabel = cl.timelineId ? `${cl.title} · ${Math.round(cl.timelineT ?? 50)}%` : cl.title;
-    const pillW = Math.max(78, titleLabel.length * 7.0 + 32);
 
     let hullStroke = isSel ? '#4A355E' : color;
-    let hullStrokeW = isSel ? '2.5' : '2';
+    let hullStrokeW = isSel ? '2.5' : '1.75';
     if (isConnHoverSource) { hullStroke = '#FDBA74'; hullStrokeW = '3'; }
     if (isConnSrc) { hullStroke = '#F59E0B'; hullStrokeW = '3'; }
     if (isConnHoverTarget) { hullStroke = '#86EFAC'; hullStrokeW = '3'; }
 
     const connectBadge = isConnSrc
-      ? `<rect x="${minX + 10 + pillW + 6}" y="${minY + 8}" width="52" height="18" rx="9" fill="#FDBA74" stroke="#4A355E" stroke-width="1.25"/>
-         <text x="${minX + 10 + pillW + 32}" y="${minY + 20}" text-anchor="middle" font-size="9" font-weight="800" fill="#4A355E">1 · From</text>`
+      ? `<rect x="${minX + 14 + pillW + 6}" y="${minY + 10}" width="52" height="18" rx="9" fill="#FDBA74" stroke="#4A355E" stroke-width="1.25"/>
+         <text x="${minX + 14 + pillW + 32}" y="${minY + 22}" text-anchor="middle" font-size="9" font-weight="800" fill="#4A355E">1 · From</text>`
       : isConnHoverTarget
-        ? `<rect x="${minX + 10 + pillW + 6}" y="${minY + 8}" width="50" height="18" rx="9" fill="#86EFAC" stroke="#4A355E" stroke-width="1.25"/>
-           <text x="${minX + 10 + pillW + 31}" y="${minY + 20}" text-anchor="middle" font-size="9" font-weight="800" fill="#4A355E">2 · To</text>`
+        ? `<rect x="${minX + 14 + pillW + 6}" y="${minY + 10}" width="50" height="18" rx="9" fill="#86EFAC" stroke="#4A355E" stroke-width="1.25"/>
+           <text x="${minX + 14 + pillW + 31}" y="${minY + 22}" text-anchor="middle" font-size="9" font-weight="800" fill="#4A355E">2 · To</text>`
         : '';
 
     let clusterTether = '';
     if (cl.timelineId) {
       const tl = story.timelines.find((t) => t.id === cl.timelineId);
       if (tl) {
-        const ax = timelineX(cl.timelineT ?? 50, story);
-        const ay = SPINE_Y + tl.offsetY;
-        const tetherY = ay >= cy ? maxY : minY;
+        const anchor = anchorPoint(tl.id, cl.timelineT ?? 50);
+        const ax = anchor.x;
+        const ay = anchor.y;
+        const tx = cx;
+        const ty = ay >= cy ? maxY : minY;
+        const midY = (ty + ay) / 2;
         clusterTether = `
           <g class="cluster-tether" style="pointer-events:none">
-            <line x1="${cx}" y1="${tetherY}" x2="${ax}" y2="${ay}" stroke="${color}" stroke-width="2.5" stroke-dasharray="6 4"/>
+            <path d="M ${tx} ${ty} C ${tx} ${midY}, ${ax} ${midY}, ${ax} ${ay}" fill="none" stroke="${color}" stroke-width="2.25" stroke-dasharray="6 4"/>
             <polygon points="${ax},${ay - 7} ${ax + 7},${ay} ${ax},${ay + 7} ${ax - 7},${ay}" fill="${color}" stroke="#4A355E" stroke-width="1.75"/>
           </g>
         `;
@@ -275,42 +277,44 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     return `
       <g class="cluster-hull" data-cluster-id="${escapeXml(cl.id)}">
         ${clusterTether}
-        <rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="18"
-              fill="${color}" fill-opacity="${isSel || isConnSrc || isConnHoverTarget ? '0.26' : '0.16'}"
-              stroke="${hullStroke}" stroke-width="${hullStrokeW}" stroke-dasharray="6 4"/>
+        <rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="32"
+              fill="${color}" fill-opacity="${isSel || isConnSrc || isConnHoverTarget ? '0.24' : '0.13'}"
+              stroke="${hullStroke}" stroke-width="${hullStrokeW}" stroke-dasharray="7 5"/>
         <g class="cluster-handle" data-cluster-id="${escapeXml(cl.id)}" style="cursor:${connectMode ? 'inherit' : 'grab'}">
-          <rect x="${minX + 10}" y="${minY + 6}" width="${pillW}" height="22" rx="11"
+          <rect x="${minX + 14}" y="${minY + 8}" width="${pillW}" height="22" rx="11"
                 fill="${color}" stroke="#4A355E" stroke-width="${isSel || isConnSrc ? '2' : '1.35'}"/>
-          <circle cx="${minX + 20}" cy="${minY + 14}" r="1.25" fill="#4A355E"/>
-          <circle cx="${minX + 20}" cy="${minY + 19}" r="1.25" fill="#4A355E"/>
-          <circle cx="${minX + 24}" cy="${minY + 14}" r="1.25" fill="#4A355E"/>
-          <circle cx="${minX + 24}" cy="${minY + 19}" r="1.25" fill="#4A355E"/>
-          <text x="${minX + 31}" y="${minY + 21}" font-size="11" font-weight="700" fill="#4A355E">${escapeXml(titleLabel)}</text>
+          <circle cx="${minX + 24}" cy="${minY + 16}" r="1.25" fill="#4A355E"/>
+          <circle cx="${minX + 24}" cy="${minY + 21}" r="1.25" fill="#4A355E"/>
+          <circle cx="${minX + 28}" cy="${minY + 16}" r="1.25" fill="#4A355E"/>
+          <circle cx="${minX + 28}" cy="${minY + 21}" r="1.25" fill="#4A355E"/>
+          <text x="${minX + 35}" y="${minY + 23}" font-size="11" font-weight="700" fill="#4A355E">${escapeXml(titleLabel)}</text>
         </g>
         ${connectBadge}
       </g>
     `;
   }).join('');
 
-  // 2. Sacred Timeline & Loki Branches
-  const sw = spineWidth(story);
+  // 2. Horizontal Sacred Timeline & Organic Sweeping Loki Branches
+  const sw = layout.spineLength;
   const timelineMarkup = story.timelines.map((tl) => {
     const isMain = tl.id === 'main';
     const isSel = tl.id === selectedTimelineId;
-    const y = SPINE_Y + tl.offsetY;
+    const axis = effAxis(tl.id);
     const color = safeColor(tl.color, isMain ? '#FDBA74' : '#C7D2FE');
+    const y = axis;
 
     if (isMain) {
-      const tickCount = Math.max(4, Math.round(sw / 240));
+      const tickCount = Math.max(4, Math.round(sw / 220));
       const ticks = Array.from({ length: tickCount + 1 }, (_, i) => {
         const pct = (i / tickCount) * 100;
-        const tx = timelineX(pct, story);
+        const tx = alongCoord(pct);
         return `<line x1="${tx}" y1="${y - 5}" x2="${tx}" y2="${y + 5}" stroke="${color}" stroke-width="1.5" opacity="0.65"/>`;
       }).join('');
       const narrativeSnippet = tl.narrative?.trim()
         ? (tl.narrative.trim().length > 68 ? tl.narrative.trim().slice(0, 67) + '…' : tl.narrative.trim())
         : '';
-      const titleW = Math.max(96, tl.title.length * 7 + 18);
+      const shortTitle = tl.title.length > 48 ? tl.title.slice(0, 47) + '…' : tl.title;
+      const titleW = Math.max(96, shortTitle.length * 6.8 + 18);
       const badgeLabel = tl.heroRole?.toLowerCase().includes('book')
         ? 'Cover'
         : tl.heroRole?.toLowerCase().includes('poster')
@@ -340,41 +344,26 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
           ${extendControls}
           <rect x="${SPINE_X0 - 4}" y="${y + 12}" width="${titleW}" height="20" rx="10"
                 fill="var(--ui-surface-highest)" stroke="${isSel ? '#4A355E' : color}" stroke-width="1.5"/>
-          <text x="${SPINE_X0 + 5}" y="${y + 26}" font-size="11" font-weight="700" fill="var(--ui-text)">${escapeXml(tl.title)}</text>
+          <text x="${SPINE_X0 + 5}" y="${y + 26}" font-size="11" font-weight="700" fill="var(--ui-text)">${escapeXml(shortTitle)}</text>
           ${heroBadge}
           ${narrativeSnippet ? `<text x="${SPINE_X0 + 4}" y="${y + 46}" font-size="10.5" font-style="italic" fill="var(--ui-text-muted)">${escapeXml(narrativeSnippet)}</text>` : ''}
         </g>
       `;
     }
 
-    const parentY = timelineY(story, tl.parentId || 'main');
-    const forkX = timelineX(tl.forkT, story);
-    const runStartX = Math.min(SPINE_X0 + sw - 40, forkX + 75);
-    let d = `M ${forkX} ${parentY} C ${forkX + 35} ${parentY}, ${runStartX - 35} ${y}, ${runStartX} ${y}`;
-
-    const labelX = runStartX + 8;
-    if (tl.mergeT != null && tl.mergeT > tl.forkT + 8) {
-      const mergeX = timelineX(tl.mergeT, story);
-      const runEndX = Math.max(runStartX + 30, mergeX - 75);
-      d += ` L ${runEndX} ${y} C ${runEndX + 35} ${y}, ${mergeX - 35} ${parentY}, ${mergeX} ${parentY}`;
-    } else {
-      d += ` L ${SPINE_X0 + sw} ${y}`;
-    }
-
-    const brNarrative = tl.narrative?.trim()
-      ? (tl.narrative.trim().length > 52 ? tl.narrative.trim().slice(0, 51) + '…' : tl.narrative.trim())
-      : '';
+    const br = layout.branches.get(tl.id);
+    if (!br) return '';
     return `
       <g class="timeline-group" data-timeline-id="${escapeXml(tl.id)}">
-        <path d="${d}" fill="none" stroke="transparent" stroke-width="22"/>
-        <path d="${d}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" opacity="0.22"/>
-        <path d="${d}" fill="none" stroke="${color}" stroke-width="${isSel ? 5 : 3.5}" stroke-linecap="round"/>
-        <circle cx="${forkX}" cy="${parentY}" r="4.5" fill="${color}" stroke="#4A355E" stroke-width="1.8"/>
-        ${tl.mergeT != null ? `<circle cx="${timelineX(tl.mergeT, story)}" cy="${parentY}" r="4.5" fill="${color}" stroke="#4A355E" stroke-width="1.8"/>` : ''}
-        <rect x="${labelX}" y="${y - 26}" width="${Math.max(82, tl.title.length * 7 + 18)}" height="20" rx="10"
+        <path d="${br.pathD}" fill="none" stroke="transparent" stroke-width="22"/>
+        <path d="${br.pathD}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" opacity="0.22"/>
+        <path d="${br.pathD}" fill="none" stroke="${color}" stroke-width="${isSel ? 5 : 3.5}" stroke-linecap="round"/>
+        <circle cx="${br.forkPt.x}" cy="${br.forkPt.y}" r="4.5" fill="${color}" stroke="#4A355E" stroke-width="1.8"/>
+        ${br.mergePt ? `<circle cx="${br.mergePt.x}" cy="${br.mergePt.y}" r="4.5" fill="${color}" stroke="#4A355E" stroke-width="1.8"/>` : ''}
+        <rect x="${br.pillRect.x1}" y="${br.pillRect.y1}" width="${br.pillW}" height="${br.pillH}" rx="10"
               fill="${color}" stroke="#4A355E" stroke-width="${isSel ? 2 : 1.25}"/>
-        <text x="${labelX + 9}" y="${y - 12}" font-size="11" font-weight="700" fill="#4A355E">${escapeXml(tl.title)}</text>
-        ${brNarrative ? `<text x="${labelX + 4}" y="${y + 16}" font-size="10" font-style="italic" fill="var(--ui-text-muted)">${escapeXml(brNarrative)}</text>` : ''}
+        <text x="${br.pillRect.x1 + 9}" y="${br.pillRect.y1 + 14}" font-size="11" font-weight="700" fill="#4A355E">${escapeXml(br.title)}</text>
+        ${br.narrative ? `<text x="${br.narrativeX ?? (br.pillRect.x1 + 4)}" y="${br.narrativeY ?? (br.pillRect.y2 + 14)}" font-size="10" font-style="italic" fill="var(--ui-text-muted)">${escapeXml(br.narrative)}</text>` : ''}
       </g>
     `;
   }).join('');
@@ -382,11 +371,11 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
   // Live Branch Fork Preview when in Branch Mode
   let branchPreviewMarkup = '';
   if (branchMode && branchPreview) {
-    const parentY = timelineY(story, branchPreview.parentId);
-    const forkX = timelineX(branchPreview.forkT, story);
+    const parentY = effAxis(branchPreview.parentId);
+    const forkX = alongCoord(branchPreview.forkT);
     const targetY = SPINE_Y + branchPreview.offsetY;
-    const runStartX = Math.min(SPINE_X0 + sw - 40, forkX + 75);
-    const d = `M ${forkX} ${parentY} C ${forkX + 35} ${parentY}, ${runStartX - 35} ${targetY}, ${runStartX} ${targetY} L ${SPINE_X0 + sw} ${targetY}`;
+    const runStartX = Math.min(layout.spineOrigin + sw - 40, forkX + 115);
+    const d = `M ${forkX} ${parentY} C ${forkX + 60} ${parentY}, ${runStartX - 60} ${targetY}, ${runStartX} ${targetY} L ${layout.spineOrigin + sw} ${targetY}`;
     branchPreviewMarkup = `
       <g class="branch-preview" style="pointer-events:none">
         <path d="${d}" fill="none" stroke="#C7D2FE" stroke-width="4" stroke-dasharray="7 5" opacity="0.9"/>
@@ -397,28 +386,31 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     `;
   }
 
-  // 3. Tethers from timeline-anchored nodes to their spine points
+  // 3. Organic curved Bezier mind-map tendrils from spine anchor dots to cards
   const tetherMarkup = story.nodes.map((n) => {
     if (!n.timelineId) return '';
     const tl = story.timelines.find((t) => t.id === n.timelineId);
     if (!tl) return '';
-    const ax = timelineX(n.timelineT, story);
-    const ay = SPINE_Y + tl.offsetY;
+    const pos = effNodePos(n);
+    const anchor = anchorPoint(tl.id, n.timelineT);
     const color = safeColor(tl.color, '#FDBA74');
+    const dy = pos.y - anchor.y;
+    const dx = pos.x - anchor.x;
+    const sway = Math.abs(dx) > 6 ? dx * 0.25 : (dy < 0 ? -18 : 18);
+    const tendrilD = `M ${anchor.x} ${anchor.y} C ${anchor.x + sway} ${anchor.y + dy * 0.45}, ${pos.x - sway * 0.6} ${pos.y - dy * 0.28}, ${pos.x} ${pos.y}`;
     return `
       <g class="node-tether">
-        <line x1="${ax}" y1="${ay}" x2="${n.x}" y2="${n.y}" stroke="${color}" stroke-width="1.75" stroke-dasharray="4 3" opacity="0.85"/>
-        <circle cx="${ax}" cy="${ay}" r="4" fill="${color}" stroke="#4A355E" stroke-width="1.5"/>
+        <path d="${tendrilD}" fill="none" stroke="${color}" stroke-width="1.85" stroke-dasharray="4 3" opacity="0.82"/>
+        <circle cx="${anchor.x}" cy="${anchor.y}" r="4.2" fill="${color}" stroke="#4A355E" stroke-width="1.5"/>
       </g>
     `;
   }).join('');
 
-  // 4. Directed, bidirectional, and dashed narrative callback arc edges between nodes and/or clusters
-  const nodeMap = new Map<string, StoryNode>(story.nodes.map((n) => [n.id, n]));
+  // 4. Obstacle-avoiding routed edges (paths rendered below cards; collision-free labels above cards)
   const endpointAnchor = (id: string): { x: number; y: number; halfW: number; halfH: number; isCluster: boolean } | null => {
-    const n = nodeMap.get(id);
-    if (n) return { x: n.x, y: n.y, halfW: NODE_W / 2, halfH: NODE_H / 2, isCluster: false };
-    const cb = clusterBounds.get(id);
+    const p = layout.nodePos.get(id);
+    if (p) return { x: p.x, y: p.y, halfW: NODE_W / 2, halfH: NODE_H / 2, isCluster: false };
+    const cb = layout.clusters.get(id);
     if (cb) return { x: cb.cx, y: cb.cy, halfW: cb.halfW, halfH: cb.halfH, isCluster: true };
     return null;
   };
@@ -432,57 +424,56 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     return { x: box.x + dx * t, y: box.y + dy * t };
   };
 
-  const edgeMarkup = story.edges.map((e) => {
-    const src = endpointAnchor(e.sourceId);
-    const dst = endpointAnchor(e.targetId);
-    if (!src || !dst) return '';
+  const routedEdges = routeCanvasEdges(story, layout, NODE_W, NODE_H, SPINE_Y);
+  const focusNodeId = !connectMode && !branchMode ? (selectedNodeId || hoverNodeId) : null;
+  const hasEdgeFocus = Boolean(focusNodeId || selectedEdgeId);
+
+  const edgePathsMarkup = routedEdges.map((r) => {
+    const e = r.edge;
     const isSel = e.id === selectedEdgeId;
-    const isArc = e.style === 'arc';
-    const startPt = clipToBox(src, dst.x, dst.y, src.isCluster ? 2 : 4);
-    const endPt = clipToBox(dst, src.x, src.y, dst.isCluster ? 4 : 6);
-    const sx = startPt.x;
-    const sy = startPt.y;
-    const tx = endPt.x;
-    const ty = endPt.y;
-    const dx = tx - sx;
-    const dy = ty - sy;
-    const dist = Math.hypot(dx, dy) || 1;
-
-    let mx: number;
-    let my: number;
-    if (isArc) {
-      // Sweeping overhead narrative arc curving cleanly above intermediate beats
-      const bow = Math.min(160, Math.max(64, dist * 0.3));
-      mx = (sx + tx) / 2;
-      my = Math.min(sy, ty) - bow;
-    } else {
-      mx = (sx + tx) / 2 - (dy / dist) * 24;
-      my = (sy + ty) / 2 + (dx / dist) * 24;
-    }
-
-    const endMarker = isArc ? 'url(#arrow-arc-end)' : 'url(#arrow-end)';
+    const isConnectedToFocus = Boolean(focusNodeId && (e.sourceId === focusNodeId || e.targetId === focusNodeId));
+    const isHighlighted = isSel || isConnectedToFocus;
+    const opacity = hasEdgeFocus
+      ? (isHighlighted ? '1' : '0.18')
+      : (r.isArc ? '0.48' : '0.9');
+    const endMarker = r.isArc ? 'url(#arrow-arc-end)' : 'url(#arrow-end)';
     const startMarker = e.direction === 'bidirectional'
-      ? `marker-start="${isArc ? 'url(#arrow-arc-start)' : 'url(#arrow-start)'}"`
+      ? `marker-start="${r.isArc ? 'url(#arrow-arc-start)' : 'url(#arrow-start)'}"`
       : '';
-    const strokeCol = isArc ? '#F59E0B' : (isSel ? '#F59E0B' : 'var(--ui-accent)');
-    const dashAttr = isArc ? 'stroke-dasharray="7 5"' : '';
-    const displayLabel = e.label || (isArc ? 'arc' : '');
-    // Midpoint on quadratic Bezier at t=0.5 is 0.25*S + 0.5*M + 0.25*T
-    const lx = 0.25 * sx + 0.5 * mx + 0.25 * tx;
-    const ly = 0.25 * sy + 0.5 * my + 0.25 * ty;
-    const labelMarkup = displayLabel
-      ? `<rect x="${lx - (displayLabel.length * 3.5 + 8)}" y="${ly - 10}" width="${displayLabel.length * 7 + 16}" height="18" rx="9" fill="${isArc ? '#FEF08A' : 'var(--ui-surface-highest)'}" stroke="${isArc ? '#4A355E' : 'var(--ui-border)'}" stroke-width="1"/>
-         <text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" font-weight="700" fill="${isArc ? '#4A355E' : 'var(--ui-text)'}">${escapeXml(displayLabel)}</text>`
-      : '';
+    const strokeCol = r.isArc ? '#F59E0B' : (isSel ? '#F59E0B' : 'var(--ui-accent)');
+    const dashAttr = r.isArc ? 'stroke-dasharray="7 5"' : '';
+    const strokeW = isHighlighted ? (r.isArc ? 3 : 2.8) : (r.isArc ? 2.2 : 1.9);
     return `
-      <g class="edge-group" data-edge-id="${escapeXml(e.id)}" style="cursor:pointer">
-        <path d="M ${sx} ${sy} Q ${mx} ${my} ${tx} ${ty}" fill="none" stroke="transparent" stroke-width="16"/>
-        <path d="M ${sx} ${sy} Q ${mx} ${my} ${tx} ${ty}" fill="none"
+      <g class="edge-group" data-edge-id="${escapeXml(e.id)}" style="cursor:pointer" opacity="${opacity}">
+        <path d="${r.pathD}" fill="none" stroke="transparent" stroke-width="16"/>
+        <path d="${r.pathD}" fill="none"
               stroke="${strokeCol}"
-              stroke-width="${isSel ? 3 : (isArc ? 2.4 : 2)}"
+              stroke-width="${strokeW}"
+              stroke-linecap="round"
+              stroke-linejoin="round"
               ${dashAttr}
               marker-end="${endMarker}" ${startMarker}/>
-        ${labelMarkup}
+      </g>
+    `;
+  }).join('');
+
+  const edgeLabelsMarkup = routedEdges.map((r) => {
+    if (!r.label || !r.labelRect) return '';
+    const e = r.edge;
+    const isSel = e.id === selectedEdgeId;
+    const isConnectedToFocus = Boolean(focusNodeId && (e.sourceId === focusNodeId || e.targetId === focusNodeId));
+    const isHighlighted = isSel || isConnectedToFocus;
+    const opacity = hasEdgeFocus
+      ? (isHighlighted ? '1' : '0.22')
+      : (r.isArc ? '0.84' : '1');
+    return `
+      <g class="edge-group edge-label-pill" data-edge-id="${escapeXml(e.id)}" style="cursor:pointer" opacity="${opacity}">
+        <rect x="${r.labelX - r.labelW / 2}" y="${r.labelY - r.labelH / 2}" width="${r.labelW}" height="${r.labelH}" rx="9.5"
+              fill="${r.isArc ? '#FEF08A' : 'var(--ui-surface-highest)'}"
+              stroke="${r.isArc || isHighlighted ? '#4A355E' : 'var(--ui-border)'}"
+              stroke-width="${isHighlighted ? '1.6' : '1.1'}"/>
+        <text x="${r.labelX}" y="${r.labelY + 3.5}" text-anchor="middle" font-size="10" font-weight="700"
+              fill="${r.isArc ? '#4A355E' : 'var(--ui-text)'}">${escapeXml(r.label)}</text>
       </g>
     `;
   }).join('');
@@ -526,12 +517,14 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
     const isTaskDone = n.kind === 'task' && Boolean(n.tags?.includes('task-done'));
     const isVoiceRecording = n.kind === 'voice' && Boolean(recordingNodeId && recordingNodeId === n.id);
     const { bg, badge } = kindAccent(n.kind);
-    const x = n.x - NODE_W / 2;
-    const y = n.y - NODE_H / 2;
+    const pos = effNodePos(n);
+    const x = pos.x - NODE_W / 2;
+    const y = pos.y - NODE_H / 2;
     const title = n.title.length > 20 ? n.title.slice(0, 19) + '…' : n.title;
+    const cleanBody = n.body ? stripMarkdownForPreview(n.body) : '';
     const subRaw = isVoiceRecording
       ? `Recording… ${recordingSec || 0}s`
-      : (n.body || n.url || n.assetRelPath || (n.kind === 'voice' ? 'Click Record when ready' : (n.timelineId ? `${Math.round(n.timelineT)}% on timeline` : 'Floating')));
+      : (cleanBody || n.url || n.assetRelPath || (n.kind === 'voice' ? 'Click Record when ready' : (n.timelineId ? `${Math.round(n.timelineT)}% on timeline` : 'Floating')));
     const sub = subRaw.length > 24 ? subRaw.slice(0, 23) + '…' : subRaw;
 
     let strokeColor = isVoiceRecording ? '#EF4444' : (isUnreviewed ? '#F59E0B' : (isTaskPending ? '#7C3AED' : 'var(--ui-border)'));
@@ -614,9 +607,10 @@ export function renderCanvasSVG(svg: SVGSVGElement, state: CanvasState): void {
       ${timelineMarkup}
       ${branchPreviewMarkup}
       ${tetherMarkup}
-      ${edgeMarkup}
+      ${edgePathsMarkup}
       ${connectPreviewMarkup}
       ${nodeMarkup}
+      ${edgeLabelsMarkup}
     </g>
   `;
 }
@@ -671,21 +665,21 @@ export function attachCanvasInteractions(
   };
 
   const computeBranchPreview = (state: CanvasState, wx: number, wy: number): BranchPreview => {
+    const layout = computeVisualLayout(state.story, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
     let bestTl = state.story.timelines[0];
     let bestDist = Infinity;
     for (const tl of state.story.timelines) {
-      const ty = SPINE_Y + tl.offsetY;
-      const d = Math.abs(wy - ty);
+      const axis = layout.timelineAxis.get(tl.id) ?? (SPINE_Y + tl.offsetY);
+      const d = Math.abs(wy - axis);
       if (d < bestDist) {
         bestDist = d;
         bestTl = tl;
       }
     }
-    const sw = spineWidth(state.story);
-    const forkT = Math.max(6, Math.min(88, ((wx - SPINE_X0) / sw) * 100));
-    const parentY = SPINE_Y + (bestTl ? bestTl.offsetY : 0);
-    const dir = wy < parentY ? -1 : 1;
-    const baseOffset = (bestTl ? bestTl.offsetY : 0) + dir * 145;
+    const forkT = Math.max(6, Math.min(88, ((wx - layout.spineOrigin) / layout.spineLength) * 100));
+    const parentAxis = bestTl ? (layout.timelineAxis.get(bestTl.id) ?? (SPINE_Y + bestTl.offsetY)) : SPINE_Y;
+    const dir = wy < parentAxis ? -1 : 1;
+    const baseOffset = (bestTl ? bestTl.offsetY : 0) + dir * 340;
     return {
       parentId: bestTl ? bestTl.id : 'main',
       forkT,
@@ -748,10 +742,12 @@ export function attachCanvasInteractions(
       }
       const node = state.story.nodes.find((n) => n.id === id);
       if (!node) return;
+      const layout = computeVisualLayout(state.story, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
+      const vis = layout.nodePos.get(node.id) ?? { x: node.x, y: node.y };
       mode = 'drag-node';
       dragNodeId = id;
-      startWorldX = node.x;
-      startWorldY = node.y;
+      startWorldX = vis.x;
+      startWorldY = vis.y;
       svg.setPointerCapture(e.pointerId);
       callbacks.onSelectNode(id);
       return;
@@ -840,6 +836,14 @@ export function attachCanvasInteractions(
         rerender();
         return;
       }
+      // Idle hover edge tracing: highlight incoming/outgoing edges for the hovered node card
+      const el = e.target as Element | null;
+      const nodeEl = el?.closest('.node-card') as Element | null;
+      const nextHover = nodeEl ? nodeEl.getAttribute('data-node-id') : null;
+      if (nextHover !== state.hoverNodeId) {
+        state.hoverNodeId = nextHover;
+        rerender();
+      }
       return;
     }
 
@@ -925,9 +929,12 @@ export function attachCanvasInteractions(
       }
       const node = state.story.nodes.find((n) => n.id === dragNodeId);
       if (!node) return;
-      node.x = startWorldX + dx / state.camera.scale;
-      node.y = startWorldY + dy / state.camera.scale;
-
+      const visX = startWorldX + dx / state.camera.scale;
+      const visY = startWorldY + dy / state.camera.scale;
+      const layout = computeVisualLayout(state.story, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
+      const t = Math.max(0, Math.min(100, ((visX - layout.spineOrigin) / layout.spineLength) * 100));
+      node.x = SPINE_X0 + (t / 100) * spineWidth(state.story);
+      node.y = visY;
       if (state.snapToTimeline) {
         const hit = findNearestTimelineForPoint(state.story, node.x, node.y, 165);
         if (hit) {
