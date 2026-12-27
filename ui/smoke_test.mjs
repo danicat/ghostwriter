@@ -214,6 +214,9 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
     theme: 'system',
   };
   let currentPrefs = { ...defaultPrefs };
+  let scenarioSaveCalls = 0;
+  let lastSavedPatch = null;
+  const savedPatches = [];
 
   const applyAppThemeScript = `
     if (appTheme !== 'system') {
@@ -248,13 +251,13 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
         }
         return null;
       };
-      const closeBtn = findQuery(document, 'dialog[open] .kit-dialog-close, dialog[open] button[aria-label="Close"]');
-      if (closeBtn) closeBtn.click();
+      const saveBtn = findQuery(document, 'dialog[open] [data-kit-settings-action="save"]');
+      if (saveBtn) saveBtn.click();
       else {
-        const dlg = findQuery(document, 'dialog[open]');
-        if (dlg && typeof dlg.close === 'function') dlg.close();
+        const closeBtn = findQuery(document, 'dialog[open] .kit-dialog-close, dialog[open] button[aria-label="Close"]');
+        if (closeBtn) closeBtn.click();
       }
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 120));
     }
   `;
 
@@ -269,6 +272,8 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
       toolHandlers: {
         app_bootstrap: () => {
           currentPrefs = { ...defaultPrefs };
+          scenarioSaveCalls = 0;
+          lastSavedPatch = null;
           return {
             story: mockStory,
             stories: [
@@ -305,6 +310,9 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
           },
         }),
         app_save_settings: (args) => {
+          scenarioSaveCalls++;
+          lastSavedPatch = { ...(args.patch || {}) };
+          savedPatches.push(lastSavedPatch);
           currentPrefs = { ...currentPrefs, ...(args.patch || {}) };
           return {
             preferences: currentPrefs,
@@ -363,7 +371,96 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
           if (!document.getElementById('ins-body-preview')) throw new Error('Expected rendered Markdown preview #ins-body-preview in dark mode');
         `,
       },
+      { name: 'settings-light', hostTheme: 'light', appTheme: 'system', clicks: ['#btn-settings'], expectOpenDialog: true },
+      { name: 'settings-dark', hostTheme: 'dark', appTheme: 'system', clicks: ['#btn-settings'], expectOpenDialog: true },
       { name: 'settings-dark-in-light-host', hostTheme: 'light', appTheme: 'dark', clicks: ['#btn-settings'], expectOpenDialog: true },
+      {
+        name: 'settings-transactional-flow',
+        hostTheme: 'light',
+        appTheme: 'system',
+        setupScript: `
+          const settingsBtn = document.getElementById('btn-settings');
+          if (!settingsBtn) throw new Error('Missing #btn-settings');
+          settingsBtn.click();
+          await new Promise((r) => setTimeout(r, 120));
+
+          const host = document.querySelector('.kit-settings-host');
+          const sr = host?.shadowRoot;
+          if (!sr) throw new Error('Missing ShadowRoot on .kit-settings-host');
+
+          // Host-AI only: Ghostwriter Settings must not mount an AI auth card or model picker
+          if (sr.querySelector('[data-kit-ai-auth-card]') || document.querySelector('[data-kit-ai-auth-card]')) {
+            throw new Error('Ghostwriter Settings must not render an App AI auth card');
+          }
+
+          const footer = sr.querySelector('[data-kit-settings-footer="true"]');
+          const cancelBtn = sr.querySelector('[data-kit-settings-action="cancel"]');
+          const saveBtn = sr.querySelector('[data-kit-settings-action="save"]');
+          if (!footer || !cancelBtn || !saveBtn) throw new Error('Missing Pattern A Cancel/Save footer');
+          if (!saveBtn.disabled) throw new Error('Expected Save button to be disabled while clean');
+
+          const themeSel = document.getElementById('pref-theme');
+          if (!themeSel) throw new Error('Missing #pref-theme');
+          themeSel.value = 'dark';
+          themeSel.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 80));
+
+          if (document.documentElement.dataset.theme !== 'dark') {
+            throw new Error('Expected live dark theme preview, got ' + document.documentElement.dataset.theme);
+          }
+          if (saveBtn.disabled) throw new Error('Expected Save button to enable when dirty');
+
+          // Switching scope while dirty must show unsaved-changes prompt
+          const wsScopeBtn = sr.querySelector('[data-kit-settings-scope="workspace"]');
+          if (!wsScopeBtn) throw new Error('Missing This Workspace scope tab');
+          wsScopeBtn.click();
+          await new Promise((r) => setTimeout(r, 60));
+          const prompt = sr.querySelector('[data-kit-settings-discard-prompt="true"]');
+          if (!prompt || prompt.hidden) throw new Error('Expected unsaved-changes confirmation prompt on dirty scope switch');
+          sr.querySelector('[data-kit-settings-discard-action="keep"]').click();
+          await new Promise((r) => setTimeout(r, 60));
+
+          // Cancel with unsaved edits must show discard prompt
+          cancelBtn.click();
+          await new Promise((r) => setTimeout(r, 80));
+          if (!prompt || prompt.hidden) throw new Error('Expected unsaved-changes confirmation prompt on Cancel');
+
+          // Keep editing keeps dialog open and preview active
+          sr.querySelector('[data-kit-settings-discard-action="keep"]').click();
+          await new Promise((r) => setTimeout(r, 60));
+          if (!sr.querySelector('dialog')?.open) throw new Error('Expected dialog to stay open after Keep editing');
+
+          // Discard closes dialog and reverts live theme preview back to light
+          cancelBtn.click();
+          await new Promise((r) => setTimeout(r, 60));
+          sr.querySelector('[data-kit-settings-discard-action="discard"]').click();
+          await new Promise((r) => setTimeout(r, 100));
+          if (sr.querySelector('dialog')?.open) throw new Error('Expected dialog to close after Discard');
+          if (document.documentElement.dataset.theme !== 'light') {
+            throw new Error('Expected theme to revert to light on Discard, got ' + document.documentElement.dataset.theme);
+          }
+
+          // Reopen must show committed system theme, then Save commits theme + changed defaultFormat ('poem')
+          settingsBtn.click();
+          await new Promise((r) => setTimeout(r, 120));
+          const themeSel2 = document.getElementById('pref-theme');
+          const fmtSel2 = document.getElementById('pref-format');
+          if (themeSel2.value !== 'system') {
+            throw new Error('Expected theme dropdown to reset to committed "system" after Discard, got ' + themeSel2.value);
+          }
+          themeSel2.value = 'dark';
+          themeSel2.dispatchEvent(new Event('change', { bubbles: true }));
+          fmtSel2.value = 'poem';
+          fmtSel2.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 80));
+          sr.querySelector('[data-kit-settings-action="save"]').click();
+          await new Promise((r) => setTimeout(r, 150));
+          if (sr.querySelector('dialog')?.open) throw new Error('Expected dialog to close after Save');
+          if (document.documentElement.dataset.theme !== 'dark') {
+            throw new Error('Expected dark theme to stay committed after Save, got ' + document.documentElement.dataset.theme);
+          }
+        `,
+      },
     ],
   });
 
@@ -373,4 +470,6 @@ test('Ghostwriter UI passes fail-closed WCAG 2.2 AA contrast audit across Light,
     `Fail-closed contrast audit found ${report.violations.length} violation(s):\n${JSON.stringify(report.violations, null, 2)}`,
   );
   assert.ok(report.checkedElements > 0, 'Expected contrast audit to inspect real rendered elements');
+  assert.equal(scenarioSaveCalls, 1, `Expected exactly 1 app_save_settings call in settings-transactional-flow, got ${scenarioSaveCalls}`);
+  assert.deepEqual(lastSavedPatch, { theme: 'dark', defaultFormat: 'poem' }, 'Expected Save to persist both theme and changed defaultFormat');
 });

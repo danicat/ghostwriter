@@ -303,8 +303,8 @@ export function updateStatusBanner(): void {
  * which applies host CSS tokens strictly in `system` mode and strips any prior
  * host inline `--color-*` tokens and host font CSS under explicit `light`/`dark`.
  */
-export function applyEffectiveTheme(): void {
-  const pref = state.preferences.theme || 'system';
+export function applyEffectiveTheme(overridePref?: 'system' | 'light' | 'dark'): void {
+  const pref = overridePref || state.preferences.theme || 'system';
   applyThemePreference(pref, { hostContext: state.lastHostContext });
 }
 

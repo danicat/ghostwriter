@@ -31,6 +31,7 @@ import {
   type FormModalHandle,
   type SettingsDialogHandle,
   type SettingsScope,
+  type ThemePreference,
   type ToolbarLayout,
   type WorkspaceBindControlHandle,
   type Zone1FileActionsHandle,
@@ -589,21 +590,110 @@ export function openClusterModal(): void {
   modal.open();
 }
 
+let pendingDraft: Partial<Preferences> = {};
+
+function clearPendingSettingsDraft(): void {
+  pendingDraft = {};
+}
+
+function hasPendingSettingsDraft(): boolean {
+  return Object.keys(pendingDraft).length > 0;
+}
+
+function hasPendingThemePreview(): boolean {
+  return pendingDraft.theme !== undefined;
+}
+
+function applyCommittedPreferences(reapplyTheme = true): void {
+  if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+  if (reapplyTheme) applyEffectiveTheme();
+  state.responsiveToolbar?.setLayout(state.preferences.toolbarLayout === 'wrap' ? 'wrap' : 'scroll');
+  uiHooks.renderCanvasOnly();
+}
+
+function stageScopedSetting<K extends keyof Preferences>(
+  scope: SettingsScope,
+  key: K,
+  value: Preferences[K],
+  fallback: Preferences[K],
+): void {
+  const committed = getScopedPref(scope, key, fallback);
+  if (value === committed) {
+    delete pendingDraft[key];
+  } else {
+    pendingDraft[key] = value;
+  }
+  const dlg = ensureSettingsDialog();
+  dlg.setError(null);
+  dlg.setDirty(hasPendingSettingsDraft());
+}
+
+function getDraftPref<T extends Preferences[keyof Preferences]>(
+  scope: SettingsScope,
+  key: keyof Preferences,
+  fallback: T,
+): T {
+  const pending = pendingDraft[key];
+  if (pending !== undefined) return pending as T;
+  return getScopedPref<T>(scope, key, fallback);
+}
+
+async function commitPendingSettings(): Promise<void> {
+  const dlg = ensureSettingsDialog();
+  const scope = dlg.getScope();
+  if (!hasPendingSettingsDraft()) return;
+  const patch = { ...pendingDraft };
+  const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_save_settings', {
+    scope,
+    workspace: state.workspaceDir || '',
+    patch,
+  });
+  if (res?.settings) state.settingsSnapshot = res.settings;
+  if (res?.preferences) {
+    state.preferences = res.preferences;
+  } else {
+    state.preferences = { ...state.preferences, ...patch };
+  }
+  clearPendingSettingsDraft();
+  applyCommittedPreferences(true);
+  showStatus('Settings saved.', 2000);
+}
+
 export function ensureSettingsDialog(): SettingsDialogHandle {
   if (state.settingsDialog) return state.settingsDialog;
   state.settingsDialog = createSettingsDialog({
     title: 'Ghostwriter Settings',
     bindShortcut: true,
+    transactional: true,
     scopes: {
       workspaceBound: state.workspaceBound,
       workspaceLabel: state.workspaceInfo.label || state.workspaceDir || undefined,
       initialScope: 'global',
       onScopeChange: () => {
+        clearPendingSettingsDraft();
         renderSettingsBody();
       },
     },
+    themePreview: {
+      getCurrent: () => (state.preferences.theme as ThemePreference) || 'system',
+      apply: (pref) => {
+        applyEffectiveTheme(pref);
+      },
+    },
     onOpen: () => {
+      clearPendingSettingsDraft();
+      renderSettingsBody();
       void refreshSettingsAndRecorder();
+    },
+    onClose: () => {
+      clearPendingSettingsDraft();
+      applyEffectiveTheme();
+    },
+    onSave: async () => {
+      await commitPendingSettings();
+    },
+    onDiscard: () => {
+      clearPendingSettingsDraft();
     },
   });
   return state.settingsDialog;
@@ -621,8 +711,7 @@ export async function refreshSettingsAndRecorder(): Promise<void> {
     if (setRes?.settings) state.settingsSnapshot = setRes.settings;
     if (setRes?.preferences) {
       state.preferences = setRes.preferences;
-      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
-      applyEffectiveTheme();
+      applyCommittedPreferences(!hasPendingThemePreview());
     }
   } finally {
     renderSettingsBody();
@@ -653,39 +742,27 @@ function isKeyOverridden(key: string): boolean {
   return Boolean(state.settingsSnapshot?.workspace_bound && state.settingsSnapshot.overrides?.includes(key));
 }
 
-async function saveScopedSetting(scope: SettingsScope, patch: Record<string, any>): Promise<void> {
-  try {
-    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_save_settings', {
-      scope,
-      workspace: state.workspaceDir || '',
-      patch,
-    });
-    if (res?.settings) state.settingsSnapshot = res.settings;
-    if (res?.preferences) {
-      state.preferences = res.preferences;
-      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
-      applyEffectiveTheme();
-    }
-    uiHooks.renderCanvasOnly();
-    renderSettingsBody();
-  } catch (err: any) {
-    showStatus(`Could not save setting: ${err?.message || String(err)}`, 4000);
-  }
-}
-
 async function resetWorkspaceSetting(key?: string): Promise<void> {
   try {
     const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_reset_settings', {
       workspace: state.workspaceDir || '',
       key: key || '',
     });
+    const dlg = ensureSettingsDialog();
+    if (key) {
+      delete pendingDraft[key as keyof Preferences];
+    } else {
+      clearPendingSettingsDraft();
+    }
     if (res?.settings) state.settingsSnapshot = res.settings;
     if (res?.preferences) {
       state.preferences = res.preferences;
-      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
-      applyEffectiveTheme();
     }
-    uiHooks.renderCanvasOnly();
+    if (!key || key === 'theme') {
+      dlg.revertThemePreview();
+    }
+    applyCommittedPreferences(!hasPendingThemePreview());
+    dlg.setDirty(hasPendingSettingsDraft());
     renderSettingsBody();
     showStatus(key ? `Reset "${key}" to General.` : 'Reset all workspace overrides to General.', 2200);
   } catch (err: any) {
@@ -697,11 +774,12 @@ export function renderSettingsBody(): void {
   const dlg = ensureSettingsDialog();
   const scope: SettingsScope = dlg.getScope();
   const body = dlg.body;
-  const savedMicId = getScopedPref<string>(scope, 'microphoneId', '');
-  const savedTheme = getScopedPref<string>(scope, 'theme', 'system');
-  const savedSnap = getScopedPref<boolean>(scope, 'snapToTimeline', true);
-  const savedGrid = getScopedPref<boolean>(scope, 'showGrid', true);
-  const savedFmt = getScopedPref<string>(scope, 'defaultFormat', 'short_story');
+  const savedMicId = getDraftPref<string>(scope, 'microphoneId', '');
+  const savedTheme = getDraftPref<'system' | 'light' | 'dark'>(scope, 'theme', 'system');
+  const savedSnap = getDraftPref<boolean>(scope, 'snapToTimeline', true);
+  const savedGrid = getDraftPref<boolean>(scope, 'showGrid', true);
+  const savedFmt = getDraftPref<string>(scope, 'defaultFormat', 'short_story');
+  const savedToolbar = getDraftPref<ToolbarLayout>(scope, 'toolbarLayout', 'scroll');
   const micOptions = buildMicOptionsHtml(savedMicId);
 
   body.innerHTML = `
@@ -781,19 +859,20 @@ export function renderSettingsBody(): void {
     scope,
     bare: true,
     snapshot: {
-      globalLayout: (state.settingsSnapshot?.global?.toolbarLayout as ToolbarLayout | undefined),
-      workspaceLayout: (state.settingsSnapshot?.workspace?.toolbarLayout as ToolbarLayout | undefined),
+      globalLayout: (scope === 'global' ? (pendingDraft.toolbarLayout ?? state.settingsSnapshot?.global?.toolbarLayout ?? savedToolbar) : (state.settingsSnapshot?.global?.toolbarLayout ?? 'scroll')) as ToolbarLayout,
+      workspaceLayout: (scope === 'workspace' ? (pendingDraft.toolbarLayout ?? state.settingsSnapshot?.workspace?.toolbarLayout) : state.settingsSnapshot?.workspace?.toolbarLayout) as ToolbarLayout | undefined,
       workspaceBound: state.workspaceBound,
       workspaceOverridden: isKeyOverridden('toolbarLayout'),
       defaultLayout: 'scroll',
     },
-    onChange: async (layout, targetScope) => {
-      await saveScopedSetting(targetScope, { toolbarLayout: layout });
-      state.responsiveToolbar?.setLayout(layout);
+    onChange: (layout, targetScope) => {
+      stageScopedSetting(targetScope, 'toolbarLayout', layout, 'scroll');
+      if (targetScope === 'workspace' && pendingDraft.toolbarLayout === undefined) {
+        renderSettingsBody();
+      }
     },
     onResetWorkspaceOverride: async () => {
       await resetWorkspaceSetting('toolbarLayout');
-      state.responsiveToolbar?.setLayout(state.preferences.toolbarLayout === 'wrap' ? 'wrap' : 'scroll');
     },
   });
   body.querySelector('#pref-toolbar-layout-slot')?.appendChild(toolbarLayoutControl.element);
@@ -807,19 +886,19 @@ export function renderSettingsBody(): void {
   }
 
   body.querySelector('#pref-theme')?.addEventListener('change', (e) => {
-    const val = (e.target as HTMLSelectElement).value as 'system' | 'light' | 'dark';
-    state.preferences.theme = val;
-    applyEffectiveTheme();
-    if (state.connected) {
-      void saveScopedSetting(scope, { theme: val });
+    const val = (e.target as HTMLSelectElement).value as ThemePreference;
+    stageScopedSetting(scope, 'theme', val, 'system');
+    if (hasPendingThemePreview()) {
+      dlg.previewTheme(val);
+    } else {
+      dlg.revertThemePreview();
+      applyEffectiveTheme();
     }
   });
 
   body.querySelector('#pref-mic')?.addEventListener('change', (e) => {
     const val = (e.target as HTMLSelectElement).value;
-    void saveScopedSetting(scope, { microphoneId: val });
-    const chosen = (state.recorder.devices || []).find((d) => d.id === val);
-    showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
+    stageScopedSetting(scope, 'microphoneId', val, '');
   });
   body.querySelector('#btn-refresh-mics')?.addEventListener('click', async () => {
     try {
@@ -832,23 +911,21 @@ export function renderSettingsBody(): void {
     }
   });
   body.querySelector('#pref-snap')?.addEventListener('change', (e) => {
-    void saveScopedSetting(scope, { snapToTimeline: (e.target as HTMLInputElement).checked });
+    stageScopedSetting(scope, 'snapToTimeline', (e.target as HTMLInputElement).checked, true);
   });
   body.querySelector('#pref-grid')?.addEventListener('change', (e) => {
-    void saveScopedSetting(scope, { showGrid: (e.target as HTMLInputElement).checked });
+    stageScopedSetting(scope, 'showGrid', (e.target as HTMLInputElement).checked, true);
   });
   body.querySelector('#pref-format')?.addEventListener('change', (e) => {
-    void saveScopedSetting(scope, { defaultFormat: (e.target as HTMLSelectElement).value });
+    stageScopedSetting(scope, 'defaultFormat', (e.target as HTMLSelectElement).value, 'short_story');
   });
   body.querySelector('#btn-reset-all-ws')?.addEventListener('click', () => {
     void resetWorkspaceSetting();
   });
 }
 
-export async function openSettingsDialog(): Promise<void> {
+export function openSettingsDialog(): void {
   const dlg = ensureSettingsDialog();
   dlg.setWorkspaceBound(state.workspaceBound, state.workspaceInfo.label || state.workspaceDir || undefined);
-  renderSettingsBody();
   dlg.open();
-  await refreshSettingsAndRecorder();
 }
