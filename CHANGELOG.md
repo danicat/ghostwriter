@@ -2,6 +2,18 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.5.1] - 2026-12-31
+
+### Added
+- **Plain-English starter prompts**: Added three plain-English suggested prompts in `plugin.json` for starting a new story timeline, opening the current story canvas, and turning a story board into a draft.
+- **In-pane Folder Switcher**: Replaced the Connect Workspace handshake with a Folder Switcher combobox so you can switch directly to any project folder under your home directory from the header.
+
+### Changed
+- **Upgraded to `mcp-app-kit` v0.6.0**: Updated the Go and UI kits, aligned the UI and Host AI handoff flow with the latest design standards, and switched `ui` tests to run the Node test suite directly without Playwright.
+
+### Fixed
+- **Folder switcher, handoff persistence, and file picker polish**: Fixed combobox interaction edge cases, persisted Host AI handoff state, validated folder-switching targets strictly within your home directory, and reused the shared file picker across modals.
+
 ## [0.2.3] - 2026-12-21
 
 ### Added
