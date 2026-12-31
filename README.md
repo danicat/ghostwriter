@@ -1,6 +1,6 @@
 # Ghostwriter
 
-**Ghostwriter** is a local-first Antigravity MCP App in the Cat-Verse family. Drop voice notes, images, videos, PDFs, written notes, workspace files, URLs, research topics, illustration briefs, and agent task cards onto a branching Sacred Timeline and mind-map canvas, connect them into clusters, and click **Materialise** to hand the entire story graph and its multimodal assets to your coding agent.
+**Ghostwriter** is a local-first Antigravity MCP App in the Cat-Verse family. Drop voice notes, images, videos, PDFs, written notes, workspace files, URLs, research topics, illustration briefs, and agent task cards onto a branching Sacred Timeline and mind-map canvas, connect them into clusters, and click **Materialise** to hand the entire story graph and its multimodal assets to **Host AI**.
 
 ## What it does
 

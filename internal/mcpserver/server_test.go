@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/danicat/ghostwriter/internal/recorder"
 	"github.com/danicat/ghostwriter/internal/story"
@@ -203,137 +202,124 @@ func TestAppToolsRequireUICapability(t *testing.T) {
 	})
 }
 
-func TestBindTokenConcurrentRendezvousAndSingleUse(t *testing.T) {
+func TestDirectFolderSwitcherSelectFolder(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs := connectTestServer(t, uiExtensionsCaps())
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir error = %v", err)
+	}
+	folder, err := os.MkdirTemp(homeDir, "ghostwriter-folder-switcher-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp under home error = %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	canonFolder := story.CanonicalPath(folder)
+
+	// 1. Direct Folder Switcher switches immediately without any chat bind handshake.
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_select_folder",
+		Arguments: map[string]any{"path": folder},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(app_select_folder) error = %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("app_select_folder returned error: %#v", res.Content)
+	}
+	sc := res.StructuredContent.(map[string]any)
+	if sc["workspaceBound"] != true || sc["workspaceDir"] != canonFolder {
+		t.Fatalf("select folder workspace = (%#v, %#v), want (true, %q)", sc["workspaceBound"], sc["workspaceDir"], canonFolder)
+	}
+	if sc["homeDir"] != homeDir {
+		t.Fatalf("homeDir = %#v, want %q", sc["homeDir"], homeDir)
+	}
+	if sc["story"] == nil {
+		t.Fatalf("expected bootstrap payload with story, got %#v", sc)
+	}
+
+	// 2. Selecting a non-existent or file path returns an actionable error.
+	filePath := filepath.Join(folder, "note.txt")
+	if err := os.WriteFile(filePath, []byte("hi"), 0o600); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+	badRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_select_folder",
+		Arguments: map[string]any{"path": filePath},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(app_select_folder file) protocol error = %v", err)
+	}
+	if !badRes.IsError {
+		t.Fatalf("app_select_folder(file) succeeded, want error")
+	}
+
+	// 3. app_browse_dir with scope="home" can browse $HOME even while a workspace is open.
+	browseRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_browse_dir",
+		Arguments: map[string]any{"dir": homeDir, "scope": "home"},
+	})
+	if err != nil || browseRes.IsError {
+		t.Fatalf("app_browse_dir(scope=home) failed: err=%v res=%#v", err, browseRes)
+	}
+}
+
+func TestSyncStoryDetectsSettingsChanges(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	cs := connectTestServer(t, uiExtensionsCaps())
 	ws := t.TempDir()
-	canonWS := story.CanonicalPath(ws)
-
-	token := "gw_bind_token_concurrent_0123456789"
-
-	type claimOutcome struct {
-		res *mcp.CallToolResult
-		err error
-	}
-	done := make(chan claimOutcome, 1)
-	go func() {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_claim_workspace_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 2000,
-			},
-		})
-		done <- claimOutcome{res: res, err: err}
-	}()
-
-	// Let the concurrent waiter register before open_ghostwriter fulfills the token.
-	time.Sleep(25 * time.Millisecond)
 
 	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_ghostwriter",
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter failed: err=%v res=%#v", err, openRes)
+	}
+	sc := openRes.StructuredContent.(map[string]any)
+	stMap := sc["story"].(map[string]any)
+	storyDir := stMap["folderPath"].(string)
+	initialDigest, _ := sc["settingsDigest"].(string)
+	if initialDigest == "" {
+		t.Fatalf("expected non-empty settingsDigest in bootstrap payload")
+	}
+
+	// Update settings via model-visible tool.
+	updRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_settings",
 		Arguments: map[string]any{
-			"workspace":  ws,
-			"bind_token": token,
+			"scope": "global",
+			"patch": map[string]any{"theme": "dark"},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CallTool(open_ghostwriter) error = %v", err)
-	}
-	if openRes.IsError {
-		t.Fatalf("open_ghostwriter returned error: %#v", openRes.Content)
+	if err != nil || updRes.IsError {
+		t.Fatalf("update_settings failed: err=%v res=%#v", err, updRes)
 	}
 
-	outcome := <-done
-	if outcome.err != nil {
-		t.Fatalf("CallTool(app_claim_workspace_bind) error = %v", outcome.err)
-	}
-	if outcome.res.IsError {
-		t.Fatalf("app_claim_workspace_bind returned error: %#v", outcome.res.Content)
-	}
-	sc := outcome.res.StructuredContent.(map[string]any)
-	if sc["status"] != "bound" || sc["bound"] != true {
-		t.Fatalf("claim status/bound = (%#v, %#v), want (bound, true)", sc["status"], sc["bound"])
-	}
-	if sc["workspace"] != canonWS || sc["workspaceDir"] != canonWS {
-		t.Fatalf("workspace/workspaceDir = (%#v, %#v), want %q", sc["workspace"], sc["workspaceDir"], canonWS)
-	}
-	if sc["story"] == nil {
-		t.Fatalf("expected full bootstrap payload with story, got %#v", sc)
-	}
-
-	// Single-use deletion: replaying the same token must time out, not re-deliver.
-	replayRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_claim_workspace_bind",
+	// app_sync_story should detect the settings digest change live.
+	syncRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_sync_story",
 		Arguments: map[string]any{
-			"bind_token": token,
-			"timeout_ms": 40,
+			"storyDir":       storyDir,
+			"revision":       999,
+			"settingsDigest": initialDigest,
 		},
 	})
-	if err != nil {
-		t.Fatalf("CallTool(app_claim_workspace_bind replay) error = %v", err)
+	if err != nil || syncRes.IsError {
+		t.Fatalf("app_sync_story failed: err=%v res=%#v", err, syncRes)
 	}
-	if replayRes.IsError {
-		t.Fatalf("app_claim_workspace_bind replay returned error: %#v", replayRes.Content)
+	syncSC := syncRes.StructuredContent.(map[string]any)
+	if syncSC["settingsChanged"] != true {
+		t.Fatalf("settingsChanged = %#v, want true", syncSC["settingsChanged"])
 	}
-	replaySC := replayRes.StructuredContent.(map[string]any)
-	if replaySC["status"] != "pending" || replaySC["bound"] != false {
-		t.Fatalf("replay status/bound = (%#v, %#v), want (pending, false)", replaySC["status"], replaySC["bound"])
-	}
-}
-
-func TestBindRejectionViaBindError(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	cs := connectTestServer(t, uiExtensionsCaps())
-	token := "gw_bind_token_reject_01234567890"
-	wantReason := "No active workspace is attached to this conversation."
-
-	type claimOutcome struct {
-		res *mcp.CallToolResult
-		err error
-	}
-	done := make(chan claimOutcome, 1)
-	go func() {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_claim_workspace_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 2000,
-			},
-		})
-		done <- claimOutcome{res: res, err: err}
-	}()
-
-	time.Sleep(25 * time.Millisecond)
-
-	rejRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_ghostwriter",
-		Arguments: map[string]any{
-			"bind_token": token,
-			"bind_error": wantReason,
-		},
-	})
-	if err != nil {
-		t.Fatalf("open_ghostwriter(bind_error) error = %v", err)
-	}
-	if rejRes.IsError {
-		t.Fatalf("open_ghostwriter(bind_error) IsError = true: %#v", rejRes.Content)
-	}
-
-	outcome := <-done
-	if outcome.err != nil {
-		t.Fatalf("app_claim_workspace_bind error = %v", outcome.err)
-	}
-	if outcome.res.IsError {
-		t.Fatalf("app_claim_workspace_bind IsError = true: %#v", outcome.res.Content)
-	}
-	sc := outcome.res.StructuredContent.(map[string]any)
-	if sc["status"] != "rejected" || sc["bound"] != false || sc["reason"] != wantReason {
-		t.Fatalf("rejected claim = %#v, want status=rejected bound=false reason=%q", sc, wantReason)
+	prefs := syncSC["preferences"].(map[string]any)
+	if prefs["theme"] != "dark" {
+		t.Fatalf("synced theme = %#v, want dark", prefs["theme"])
 	}
 }
 
@@ -492,13 +478,12 @@ func TestScratchStoryDirNeverLeaksWorkspaceAndNormalizesNodes(t *testing.T) {
 			rsc["workspaceBound"], rsc["isScratch"], rsc["workspaceDir"], rsc["workspaceInfo"])
 	}
 
-	// 2b. Attempting to bind workspace=<scratchSessionDir> directly MUST be mechanically rejected.
+	// 2b. Attempting to open workspace=<scratchSessionDir> directly MUST be mechanically rejected.
 	scratchParent := filepath.Dir(scratchStoryDir)
 	badBindRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "open_ghostwriter",
 		Arguments: map[string]any{
-			"workspace":  scratchParent,
-			"bind_token": "gw_bind_token_scratch_reject_012345",
+			"workspace": scratchParent,
 		},
 	})
 	if err != nil {

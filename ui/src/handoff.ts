@@ -42,8 +42,9 @@ export function buildCanonicalEnvelope(
   const effectiveResourceUri = resourceUri || (state.isScratch ? state.scratchResourceUri : '');
   if (effectiveResourceUri) {
     lines.push(`Resource: ${effectiveResourceUri}`);
+  } else if (manifestPath || state.story.folderPath) {
+    lines.push(`File: ${manifestPath || `${state.story.folderPath}/story.json`}`);
   }
-  lines.push(`File: ${manifestPath || `${state.story.folderPath}/story.json`}`);
   if (state.workspaceInfo.isWorktree) {
     lines.push(`Worktree: ${state.workspaceInfo.branch || 'detached'} (linked)`);
   }
@@ -66,26 +67,47 @@ export function refreshHostCapabilities(): void {
   const caps = app.getHostCapabilities() as Record<string, any> | undefined;
   state.hostCanMessage = Boolean(caps?.message);
   state.hostCanContext = Boolean(caps?.updateModelContext);
+  state.hostCanResourceLink = Boolean(caps?.updateModelContext?.resourceLink);
   state.hostCanOpenLinks = Boolean(caps?.openLinks);
+}
+
+async function flushStoryBeforeHandoff(): Promise<void> {
+  if (!state.story.folderPath) return;
+  if (state.saveDebounce) {
+    window.clearTimeout(state.saveDebounce);
+    state.saveDebounce = null;
+  }
+  try {
+    const res = await callTool<{ story?: Story }>('app_save_story', {
+      story: state.story,
+      baseRevision: state.story.revision || 0,
+    });
+    if (res?.story) {
+      state.story.revision = res.story.revision;
+      state.story.updatedAt = res.story.updatedAt;
+    }
+  } catch {
+    // Allow handoff to proceed if disk flush hits a transient error.
+  }
 }
 
 export async function dispatchAgentMessage(envelope: string, successStatus: string): Promise<boolean> {
   refreshHostCapabilities();
   if (!state.hostCanMessage) {
-    showStatus('Cannot send: no conversation is attached to this Ghostwriter pane. Open Ghostwriter inside an Antigravity conversation to send tasks or materialise.', 6000);
+    showStatus('Cannot send: no conversation is attached to this Ghostwriter pane. Open Ghostwriter inside a Host AI conversation to send tasks or materialise.', 6000, 'warning');
     renderZone4();
     return false;
   }
   try {
     const res = await app.sendMessage({ role: 'user', content: [{ type: 'text', text: envelope }] });
     if (res?.isError) {
-      showStatus('Message not delivered: no active conversation found for this window. Start or focus a chat in this window, then try again.', 6000);
+      showStatus('Message not delivered: no active conversation found for this window. Start or focus a chat in this window, then try again.', 6000, 'danger');
       return false;
     }
-    showStatus(successStatus);
+    showStatus(successStatus, 2600, 'success');
     return true;
   } catch (err: any) {
-    showStatus(`Send failed: ${err?.message || 'could not reach active conversation'}`, 6000);
+    showStatus(`Send failed: ${err?.message || 'could not reach active conversation'}`, 6000, 'danger');
     return false;
   }
 }
@@ -103,16 +125,16 @@ export async function triggerResearchForNode(node: StoryNode): Promise<void> {
       `Research topic node ${node.id} in "${state.story.title}" (${state.story.folderPath}).`,
       `node ${node.id} (research: ${node.title})`,
     );
-    await dispatchAgentMessage(envelope, 'Research dispatched to Antigravity. New cards will appear on the canvas.');
+    await dispatchAgentMessage(envelope, 'Research dispatched to Host AI. New cards will appear on the canvas.');
   } catch (err: any) {
-    showStatus(`Research handoff failed: ${err.message}`, 4500);
+    showStatus(`Research handoff failed: ${err.message}`, 4500, 'danger');
   }
 }
 
 export async function handleMaterialiseSubmit(): Promise<void> {
   if (!state.story.folderPath) return;
   try {
-    showStatus('Writing materialise manifest…', 0);
+    showStatus('Writing materialise manifest…', 0, 'info');
     const activeSkills = storySkills();
     const res = await callTool<{ story?: Story; versionId?: string; manifestPath: string; manifestResourceUri?: string; manifest: any }>('app_materialise', {
       story: state.story,
@@ -163,47 +185,60 @@ export async function handleMaterialiseSubmit(): Promise<void> {
       res.manifestResourceUri,
     );
 
-    const sent = await dispatchAgentMessage(envelope, 'Sent to Antigravity to materialise.');
+    const sent = await dispatchAgentMessage(envelope, 'Sent to Host AI to materialise.');
     if (sent) {
       state.activeDrawer = 'none';
       uiHooks.renderDrawer();
     } else {
-      showStatus(`Manifest saved to ${res.manifestPath}, but message could not be sent to a conversation. Open a chat in this window and retry.`, 6500);
+      showStatus(`Manifest saved to ${res.manifestPath}, but message could not be sent to a conversation. Open a chat in this window and retry.`, 6500, 'warning');
     }
   } catch (err: any) {
-    showStatus(`Materialise failed: ${err.message}`, 5000);
+    showStatus(`Materialise failed: ${err.message}`, 5000, 'danger');
   }
 }
 
 export async function handleDockAttach(): Promise<void> {
   refreshHostCapabilities();
   if (!state.hostCanContext) {
-    showStatus('Attach is unavailable: no active conversation in this window.', 5000);
+    showStatus('Attach is unavailable: no active conversation in this window.', 5000, 'warning');
     return;
   }
   try {
+    await flushStoryBeforeHandoff();
     const input = document.getElementById('dock-input') as HTMLInputElement | null;
     const note = input?.value || '';
     const text = buildCanonicalEnvelope('Story Context', note);
     const selNode = state.selectedNodeId ? state.story.nodes.find((n) => n.id === state.selectedNodeId) : undefined;
     const chipLabel = selNode ? `Ghostwriter: ${selNode.title}` : `Ghostwriter: ${state.story.title}`;
-    const res = await app.updateModelContext({
-      content: [{
-        type: 'text',
-        text,
-        _meta: { 'com.google.antigravity/ui': { label: chipLabel } },
-      } as any],
-    }) as { isError?: boolean } | undefined;
+    const attachScratchLink = Boolean(state.isScratch && state.scratchResourceUri && state.hostCanResourceLink);
+    const uiMeta = attachScratchLink
+      ? { label: chipLabel, group: 'ghostwriter-scratch' }
+      : { label: chipLabel };
+    const content: any[] = [{
+      type: 'text',
+      text,
+      _meta: { 'com.google.antigravity/ui': uiMeta },
+    }];
+    if (attachScratchLink) {
+      content.push({
+        type: 'resource_link',
+        uri: state.scratchResourceUri,
+        name: `${state.story.title} (story.json)`,
+        mimeType: 'application/json',
+        _meta: { 'com.google.antigravity/ui': uiMeta },
+      });
+    }
+    const res = await app.updateModelContext({ content }) as { isError?: boolean } | undefined;
     if (res?.isError) {
-      showStatus('Attach failed: no active conversation found for this window.', 5000);
+      showStatus('Attach failed: no active conversation found for this window.', 5000, 'danger');
       return;
     }
     state.attachedSummary = state.selectedNodeId
       ? `Attached node + "${state.story.title}"`
-      : `Attached "${state.story.title}" (${state.story.nodes.length} nodes)`;
+      : `Attached "${state.story.title}"`;
     renderZone4();
   } catch (err: any) {
-    showStatus(`Attach failed: ${err?.message || 'unable to attach context'}`, 5000);
+    showStatus(`Attach failed: ${err?.message || 'unable to attach context'}`, 5000, 'danger');
   }
 }
 
@@ -212,21 +247,22 @@ export async function handleDockClear(): Promise<void> {
   try {
     const res = await app.updateModelContext({ content: [] }) as { isError?: boolean } | undefined;
     if (res?.isError) {
-      showStatus('Clear failed: no active conversation found for this window.', 5000);
+      showStatus('Clear failed: no active conversation found for this window.', 5000, 'danger');
       return;
     }
     state.attachedSummary = '';
     renderZone4();
   } catch (err: any) {
-    showStatus(`Clear failed: ${err?.message || 'unable to clear context'}`, 5000);
+    showStatus(`Clear failed: ${err?.message || 'unable to clear context'}`, 5000, 'danger');
   }
 }
 
 export async function handleDockSend(): Promise<void> {
+  await flushStoryBeforeHandoff();
   const input = document.getElementById('dock-input') as HTMLInputElement | null;
   const note = input?.value.trim() || `Review the current "${state.story.title}" storyboard and suggest next beats or connections.`;
   const text = buildCanonicalEnvelope('Canvas Note', note);
-  const sent = await dispatchAgentMessage(text, 'Sent to Antigravity.');
+  const sent = await dispatchAgentMessage(text, 'Sent to Host AI.');
   if (sent && input) input.value = '';
 }
 
@@ -275,9 +311,9 @@ export async function triggerTaskForNode(node: StoryNode): Promise<void> {
       `Task card ${node.id} in "${state.story.title}" (${state.story.folderPath}). ${scope.summaryText}`,
       `node ${node.id} (task: ${node.title})`,
     );
-    await dispatchAgentMessage(envelope, 'Task dispatched to Antigravity. Canvas will update automatically.');
+    await dispatchAgentMessage(envelope, 'Task dispatched to Host AI. Canvas will update automatically.');
   } catch (err: any) {
-    showStatus(`Task handoff failed: ${err.message}`, 4500);
+    showStatus(`Task handoff failed: ${err.message}`, 4500, 'danger');
   }
 }
 
@@ -297,7 +333,7 @@ export async function triggerIllustrateForNode(node: StoryNode): Promise<void> {
     );
     await dispatchAgentMessage(envelope, 'Illustration request sent to Nano Banana 3.');
   } catch (err: any) {
-    showStatus(`Illustrate handoff failed: ${err.message}`, 4500);
+    showStatus(`Illustrate handoff failed: ${err.message}`, 4500, 'danger');
   }
 }
 
@@ -326,7 +362,7 @@ export async function triggerHeroForTimeline(tl: Timeline): Promise<void> {
     );
     await dispatchAgentMessage(envelope, `${role} (${aspect}) request sent to Nano Banana 3.`);
   } catch (err: any) {
-    showStatus(`Cover visual handoff failed: ${err.message}`, 4500);
+    showStatus(`Cover visual handoff failed: ${err.message}`, 4500, 'danger');
   }
 }
 
@@ -335,7 +371,7 @@ export function renderZone4(): void {
   if (!z4) return;
   if (!state.hostCanMessage && !state.hostCanContext) {
     z4.style.display = 'flex';
-    z4.innerHTML = `<div style="font-size:11px;color:var(--ui-text-muted);padding:4px 8px">No active conversation bound to this window. Open Ghostwriter inside an Antigravity conversation to send tasks or materialise.</div>`;
+    z4.innerHTML = `<div style="font-size:11px;color:var(--ui-text-muted);padding:4px 8px">No active conversation in this window. Open Ghostwriter inside a Host AI conversation to send tasks or materialise.</div>`;
     return;
   }
   z4.style.display = 'flex';
@@ -347,9 +383,9 @@ export function renderZone4(): void {
       </div>
     ` : ''}
     <div class="dock-row">
-      <input id="dock-input" class="dock-input" type="text" placeholder="Ask Antigravity about this timeline or selection…"/>
-      ${state.hostCanContext ? `<button class="btn-secondary" id="btn-dock-attach" title="Attach context to your next chat message (⇧⌘↵)">${icons.attach(14)}<span>Attach</span></button>` : ''}
-      ${state.hostCanMessage ? `<button class="btn-primary" id="btn-dock-send" title="Send now to chat (⌘↵)">${icons.send(14)}<span>Send</span></button>` : ''}
+      <input id="dock-input" class="dock-input" type="text" placeholder="Ask Host AI about this timeline or selection…"/>
+      ${state.hostCanContext ? `<button class="btn-secondary" id="btn-dock-attach" data-kit-tooltip="Attach context to your next chat message" data-kit-kbd="⇧⌘↵">${icons.attach(14)}<span>Attach</span></button>` : ''}
+      ${state.hostCanMessage ? `<button class="btn-primary" id="btn-dock-send" data-kit-tooltip="Send now to chat" data-kit-kbd="⌘↵">${icons.send(14)}<span>Send</span></button>` : ''}
     </div>
   `;
   document.getElementById('btn-clear-attach')?.addEventListener('click', () => void handleDockClear());

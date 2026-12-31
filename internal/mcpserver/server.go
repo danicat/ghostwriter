@@ -16,6 +16,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +25,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/danicat/ghostwriter/internal/recorder"
 	"github.com/danicat/ghostwriter/internal/story"
-	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/scratch"
 	"github.com/danicat/mcp-app-kit/settings"
@@ -39,15 +39,10 @@ const (
 	AppMIMEType    = mcpui.AppResourceMIME
 )
 
-type pendingBind struct {
-	storyDir  string
-	workspace string
-}
-
 // Server wires the Ghostwriter story store, two-tier settings, scratch resources,
 // and local mic recorder to MCP tools and resources.
 // Active workspace/story state is strictly scoped to this live MCP server session so
-// closing and reopening the side pane preserves the bound workspace without leaking
+// closing and reopening the side pane preserves the active folder without leaking
 // across separate conversations.
 type Server struct {
 	mcpServer       *mcp.Server
@@ -56,7 +51,6 @@ type Server struct {
 	scratch         *scratch.Store
 	settings        *settings.Store
 	storyMu         sync.Mutex // serializes read-modify-write on story.json & session state
-	binds           *bind.Store[pendingBind]
 	activeWorkspace story.WorkspaceInfo
 	activeStoryDir  string
 	scratchSession  string
@@ -94,12 +88,6 @@ func New(st *story.Store, rec *recorder.Manager) *Server {
 		rec:      rec,
 		scratch:  scratchStore,
 		settings: settingsStore,
-		binds: bind.NewStoreWithValidator[pendingBind](
-			bind.Options{},
-			bind.RejectScratchWorkspace(scratchStore.BaseDir(), func(p pendingBind) string {
-				return p.workspace
-			}),
-		),
 	}
 
 	s.mcpServer = mcp.NewServer(&mcp.Implementation{
@@ -152,7 +140,7 @@ func (s *Server) resolveWorkspaceForCall(explicitWorkspace, explicitStoryDir str
 	}
 	if strings.TrimSpace(explicitWorkspace) != "" {
 		canonWS := story.CanonicalPath(explicitWorkspace)
-		if scratchBase != "" && mcpui.ValidateWorkspaceBinding(canonWS, scratchBase) != nil {
+		if scratchBase != "" && mcpui.ValidateWorkspacePath(canonWS, scratchBase) != nil {
 			return story.WorkspaceInfo{Label: "Unbound scratchpad"}
 		}
 		return story.ResolveWorkspace(explicitWorkspace)
@@ -160,7 +148,7 @@ func (s *Server) resolveWorkspaceForCall(explicitWorkspace, explicitStoryDir str
 	if strings.TrimSpace(explicitStoryDir) != "" {
 		canonStory := story.CanonicalPath(explicitStoryDir)
 		// Mechanically refuse to treat an internal ${PLUGIN_DATA}/scratch/<session-id> directory as a bound workspace.
-		if scratchBase != "" && mcpui.ValidateWorkspaceBinding(canonStory, scratchBase) != nil {
+		if scratchBase != "" && mcpui.ValidateWorkspacePath(canonStory, scratchBase) != nil {
 			return story.WorkspaceInfo{Label: "Unbound scratchpad"}
 		}
 		return story.ResolveWorkspace(filepath.Dir(canonStory))
@@ -339,6 +327,7 @@ func (s *Server) buildBootstrapPayload(st *story.Story, ws story.WorkspaceInfo) 
 		}
 	}
 	prefs, settingsSnap := s.effectivePreferences(ws.RootDir)
+	homeDir, _ := os.UserHomeDir()
 	return map[string]any{
 		"story":              st,
 		"needsWorkspace":     false,
@@ -349,9 +338,11 @@ func (s *Server) buildBootstrapPayload(st *story.Story, ws story.WorkspaceInfo) 
 		"stories":            stories,
 		"availableSkills":    s.store.DiscoverSkills(ws.RootDir),
 		"workspaceDir":       ws.RootDir,
+		"homeDir":            homeDir,
 		"workspaceInfo":      ws,
 		"preferences":        prefs,
 		"settings":           settingsSnap,
+		"settingsDigest":     settingsDigest(prefs, settingsSnap),
 		"recorder":           s.rec.BasicStatus(),
 	}
 }
@@ -360,9 +351,7 @@ func (s *Server) registerModelTools() {
 	// 1. open_ghostwriter (aux_pane entrypoint)
 	type openInput struct {
 		StoryDir  string `json:"story_dir,omitempty" jsonschema:"Optional absolute path to a *.ghostwriter story folder to open."`
-		Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory for creating and discovering stories."`
-		BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use handshake token from a [Ghostwriter · Connect Workspace] message so an already-open unbound pane transitions in place."`
-		BindError string `json:"bind_error,omitempty" jsonschema:"Optional plain-English rejection reason when replying to a [Ghostwriter · Connect Workspace] request with no active workspace attached."`
+		Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace or project directory for creating and discovering stories."`
 	}
 	openMeta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
 		ResourceURI: AppResourceURI,
@@ -380,42 +369,20 @@ func (s *Server) registerModelTools() {
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "open_ghostwriter",
 		Title:       "Ghostwriter",
-		Description: "Open or refresh the Ghostwriter Sacred Timeline and mind-map canvas in the side pane. Pass workspace (or story_dir) to bind to a project, pass bind_token + bind_error when no workspace is attached, or call with empty {} to open directly into an interactive unbound scratch canvas (or restore the active session workspace).",
+		Description: "Open or refresh the Ghostwriter Sacred Timeline and mind-map canvas in the side pane. Pass workspace (or story_dir) to open a project folder directly, or call with empty {} to open directly into an interactive scratch canvas (or restore the active session folder).",
 		Meta:        openMeta,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in openInput) (*mcp.CallToolResult, any, error) {
-		tok := strings.TrimSpace(in.BindToken)
-		if tok != "" {
-			if err := bind.ValidateToken(tok); err != nil {
-				return nil, nil, err
-			}
-		}
-		if bindErr := strings.TrimSpace(in.BindError); bindErr != "" {
-			if tok != "" {
-				if err := bind.FailBind(s.binds, tok, bindErr); err != nil {
-					return nil, nil, err
-				}
-			}
-			return mcpui.StructuredResult[any](bindErr, map[string]any{
-				"status": "rejected",
-				"bound":  false,
-				"reason": bindErr,
-			})
-		}
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		// Mechanical scratch-path guard: if workspace or story_dir targets ${PLUGIN_DATA}/scratch/<session-id>,
-		// reject any bind_token attempt and keep unbound scratch mode.
+		// Mechanical scratch-path guard: never treat ${PLUGIN_DATA}/scratch/<session-id> as a project workspace.
 		if s.scratch != nil && strings.TrimSpace(in.Workspace) != "" {
-			if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(in.Workspace), s.scratch.BaseDir()); err != nil {
-				if tok != "" {
-					_ = bind.FailBind(s.binds, tok, err.Error())
-				}
+			if err := mcpui.ValidateWorkspacePath(story.CanonicalPath(in.Workspace), s.scratch.BaseDir()); err != nil {
 				return nil, nil, err
 			}
 		}
 		ws := s.resolveWorkspaceForCall(in.Workspace, in.StoryDir)
 		if strings.TrimSpace(in.StoryDir) == "" && ws.RootDir == "" {
-			// Preserve an already-bound workspace when the side pane is closed and reopened
+			// Preserve an already-open folder when the side pane is closed and reopened
 			// within the same live MCP server session.
 			if s.activeWorkspace.RootDir != "" {
 				restoredWS := story.ResolveWorkspace(s.activeWorkspace.RootDir)
@@ -440,7 +407,7 @@ func (s *Server) registerModelTools() {
 				return nil, nil, err
 			}
 			unboundWS := story.WorkspaceInfo{Label: "Unbound scratchpad"}
-			summary := fmt.Sprintf("Opened Ghostwriter unbound scratch canvas %q (%s).", st.Title, scratchURI)
+			summary := fmt.Sprintf("Opened Ghostwriter scratch canvas %q (%s).", st.Title, scratchURI)
 			res, out, rerr := mcpui.StructuredResult[any](summary, s.buildBootstrapPayload(st, unboundWS))
 			if rerr == nil && link != nil {
 				res.Content = append(res.Content, link)
@@ -451,7 +418,7 @@ func (s *Server) registerModelTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		// If story_dir lives inside ${PLUGIN_DATA}/scratch/<session-id>, keep unbound scratch mode
+		// If story_dir lives inside ${PLUGIN_DATA}/scratch/<session-id>, keep scratch mode
 		// and never leak the random scratch session ID as a workspace name.
 		if s.scratch != nil && story.IsWithinDir(st.FolderPath, s.scratch.BaseDir()) {
 			ws = story.WorkspaceInfo{Label: "Unbound scratchpad"}
@@ -469,14 +436,6 @@ func (s *Server) registerModelTools() {
 				s.activeWorkspace = ws
 			}
 			s.activeStoryDir = st.FolderPath
-		}
-		if tok != "" {
-			if err := s.binds.Fulfill(tok, pendingBind{
-				storyDir:  st.FolderPath,
-				workspace: ws.RootDir,
-			}); err != nil {
-				return nil, nil, err
-			}
 		}
 		summary := fmt.Sprintf("Opened Ghostwriter story %q (%s, workspace: %s, rev %d) with %d timelines, %d nodes, %d edges, and %d clusters.",
 			st.Title, st.FolderPath, ws.Label, st.Revision, len(st.Timelines), len(st.Nodes), len(st.Edges), len(st.Clusters))
@@ -1708,7 +1667,7 @@ func (s *Server) resolveSettingsWorkspace(explicitWorkspace string) (string, err
 		return activeRoot, nil
 	}
 	if s.scratch != nil {
-		if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(wsInput), s.scratch.BaseDir()); err != nil {
+		if err := mcpui.ValidateWorkspacePath(story.CanonicalPath(wsInput), s.scratch.BaseDir()); err != nil {
 			return "", err
 		}
 	}
@@ -1762,7 +1721,7 @@ func (s *Server) listStoriesLocked(explicitWorkspace string) ([]story.StorySumma
 	wsInput := strings.TrimSpace(explicitWorkspace)
 	if wsInput != "" {
 		if s.scratch != nil {
-			if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(wsInput), s.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(story.CanonicalPath(wsInput), s.scratch.BaseDir()); err != nil {
 				return nil, story.WorkspaceInfo{}, err
 			}
 		}
@@ -1840,7 +1799,7 @@ func (s *Server) createStoryLocked(explicitBaseDir, title, description string) (
 	unboundWS := story.WorkspaceInfo{Label: "Unbound scratchpad"}
 	if strings.TrimSpace(explicitBaseDir) != "" {
 		if s.scratch != nil {
-			if err := mcpui.ValidateWorkspaceBinding(story.CanonicalPath(explicitBaseDir), s.scratch.BaseDir()); err != nil {
+			if err := mcpui.ValidateWorkspacePath(story.CanonicalPath(explicitBaseDir), s.scratch.BaseDir()); err != nil {
 				return nil, unboundWS, err
 			}
 		}
@@ -1961,58 +1920,52 @@ func (s *Server) registerAppTools() {
 		return mcpui.StructuredResult[any]("Initialized unbound scratch canvas.", s.buildBootstrapPayload(st, story.WorkspaceInfo{Label: "Unbound scratchpad"}))
 	})
 
-	// app_claim_workspace_bind (single-use bind_token rendezvous for Connect Workspace)
-	type claimBindInput struct {
-		BindToken string `json:"bind_token"`
-		TimeoutMs int    `json:"timeout_ms,omitempty"`
+	// app_select_folder (direct Folder Switcher under $HOME; no chat bind handshake)
+	type selectFolderInput struct {
+		Path string `json:"path,omitempty"`
 	}
 	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
-		Name:        "app_claim_workspace_bind",
-		Description: "Claim a single-use Connect Workspace bind_token created by open_ghostwriter.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in claimBindInput) (*mcp.CallToolResult, any, error) {
-		tok := strings.TrimSpace(in.BindToken)
-		timeoutMs := in.TimeoutMs
-		if timeoutMs <= 0 {
-			timeoutMs = 12000
-		}
-		b, ok, err := s.binds.Wait(ctx, tok, time.Duration(timeoutMs)*time.Millisecond)
-		if err != nil {
-			var rej *bind.RejectedError
-			if errors.As(err, &rej) || errors.Is(err, bind.ErrRejected) {
-				reason := bind.DefaultRejectReason
-				if rej != nil && strings.TrimSpace(rej.Reason) != "" {
-					reason = rej.Reason
-				}
-				return mcpui.StructuredResult[any](reason, map[string]any{
-					"status": "rejected",
-					"bound":  false,
-					"reason": reason,
-				})
-			}
-			return nil, nil, err
-		}
-		if !ok {
-			return mcpui.StructuredResult[any]("Pending.", map[string]any{
-				"status": "pending",
-				"bound":  false,
-			})
-		}
+		Name:        "app_select_folder",
+		Description: "Open or switch to a project folder under $HOME directly from the Zone 1 Folder Switcher.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in selectFolderInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		st, err := s.store.LoadStory(b.storyDir)
+		target := strings.TrimSpace(in.Path)
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve home directory: %w", err)
+		}
+		if target == "" || target == "~" {
+			target = homeDir
+		} else if strings.HasPrefix(target, "~/") || strings.HasPrefix(target, `~\`) {
+			target = filepath.Join(homeDir, target[2:])
+		}
+		resolved, err := story.ResolveModeStoryRead("", target)
+		if err != nil {
+			return nil, nil, fmt.Errorf("folder must be inside your home directory: %w", err)
+		}
+		if s.scratch != nil {
+			if err := mcpui.ValidateWorkspacePath(resolved, s.scratch.BaseDir()); err != nil {
+				return nil, nil, err
+			}
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot access folder %q: %w", resolved, err)
+		}
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("%q is a file, not a folder", resolved)
+		}
+		st, ws, err := s.resolveOrCreateActiveStory("", resolved)
 		if err != nil {
 			return nil, nil, err
 		}
-		ws := story.ResolveWorkspace(b.workspace)
-		if ws.RootDir != "" {
-			s.activeWorkspace = ws
-		}
+		s.activeWorkspace = ws
 		s.activeStoryDir = st.FolderPath
-		payload := s.buildBootstrapPayload(st, ws)
-		payload["status"] = "bound"
-		payload["bound"] = true
-		payload["workspace"] = ws.RootDir
-		return mcpui.StructuredResult[any]("Bound workspace.", payload)
+		return mcpui.StructuredResult[any](
+			fmt.Sprintf("Switched folder to %s.", ws.Label),
+			s.buildBootstrapPayload(st, ws),
+		)
 	})
 
 	// app_save_story (merge-safe against concurrent agent edits; supports authoritative replace for undo/redo)
@@ -2062,33 +2015,49 @@ func (s *Server) registerAppTools() {
 		return mcpui.StructuredResult[any]("Saved story.", map[string]any{"story": st, "merged": merged})
 	})
 
-	// app_sync_story (lightweight live refresh check for external/agent canvas mutations)
+	// app_sync_story (lightweight live refresh check for external/agent canvas AND settings mutations)
 	type syncInput struct {
-		StoryDir  string `json:"storyDir"`
-		Revision  int    `json:"revision"`
-		UpdatedAt string `json:"updatedAt,omitempty"`
+		StoryDir       string `json:"storyDir"`
+		Revision       int    `json:"revision"`
+		UpdatedAt      string `json:"updatedAt,omitempty"`
+		SettingsDigest string `json:"settingsDigest,omitempty"`
 	}
 	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_sync_story",
-		Description: "Return the latest story from disk only if its revision or timestamp is newer than the UI state.",
+		Description: "Return the latest story and settings from disk only if their revision or digest is newer than the UI state.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in syncInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		if strings.TrimSpace(in.StoryDir) == "" {
-			return mcpui.StructuredResult[any]("No story.", map[string]any{"changed": false})
+		out := map[string]any{
+			"changed":         false,
+			"settingsChanged": false,
 		}
-		canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
-		if err != nil {
-			return nil, nil, err
+		prefs, snap := s.effectivePreferences(s.activeWorkspace.RootDir)
+		digest := settingsDigest(prefs, snap)
+		out["settingsDigest"] = digest
+		if in.SettingsDigest != "" && digest != in.SettingsDigest {
+			out["settingsChanged"] = true
+			out["preferences"] = prefs
+			out["settings"] = snap
 		}
-		disk, err := s.store.LoadStory(canonDir)
-		if err != nil {
-			return nil, nil, err
+		if strings.TrimSpace(in.StoryDir) != "" {
+			canonDir, err := story.ValidateLocalPath(in.StoryDir, story.DefaultAllowedRoots())
+			if err != nil {
+				return nil, nil, err
+			}
+			disk, err := s.store.LoadStory(canonDir)
+			if err != nil {
+				return nil, nil, err
+			}
+			if disk.Revision > in.Revision || (disk.Revision == in.Revision && in.UpdatedAt != "" && disk.UpdatedAt > in.UpdatedAt) {
+				out["changed"] = true
+				out["story"] = disk
+			}
 		}
-		if disk.Revision > in.Revision || (disk.Revision == in.Revision && in.UpdatedAt != "" && disk.UpdatedAt > in.UpdatedAt) {
-			return mcpui.StructuredResult[any]("Story updated.", map[string]any{"changed": true, "story": disk})
+		if out["changed"] == true || out["settingsChanged"] == true {
+			return mcpui.StructuredResult[any]("Synced updates.", out)
 		}
-		return mcpui.StructuredResult[any]("Up to date.", map[string]any{"changed": false})
+		return mcpui.StructuredResult[any]("Up to date.", out)
 	})
 
 	// app_list_stories
@@ -2199,15 +2168,19 @@ func (s *Server) registerAppTools() {
 
 	// app_browse_dir
 	type browseInput struct {
-		Dir string `json:"dir,omitempty"`
+		Dir   string `json:"dir,omitempty"`
+		Scope string `json:"scope,omitempty"`
 	}
 	mcpui.AddAppTool(s.mcpServer, &mcp.Tool{
 		Name:        "app_browse_dir",
-		Description: "Browse local directories and files for the picker drawer (confined to workspace when bound, or $HOME when unbound).",
+		Description: "Browse local directories and files for the picker drawer (confined to workspace when bound, or $HOME when unbound or scope='home').",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in browseInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		wsRoot := s.activeWorkspace.RootDir
 		s.storyMu.Unlock()
+		if strings.EqualFold(strings.TrimSpace(in.Scope), "home") {
+			wsRoot = ""
+		}
 		absDir, entries, err := s.store.BrowseDirectoryInMode(in.Dir, wsRoot)
 		if err != nil {
 			return nil, nil, err
@@ -2216,7 +2189,7 @@ func (s *Server) registerAppTools() {
 		if parent == absDir {
 			parent = ""
 		}
-		// Never navigate above the confinement root (workspace when bound, $HOME when unbound).
+		// Never navigate above the confinement root (workspace when bound, $HOME when unbound/home scope).
 		if wsRoot != "" {
 			if !story.IsWithinDir(parent, wsRoot) {
 				parent = ""
@@ -2622,6 +2595,19 @@ func avoidNodeCollision(st *story.Story, x, y float64) (float64, float64) {
 		}
 	}
 	return x, y
+}
+
+func settingsDigest(prefs story.Preferences, snap *settings.Snapshot) string {
+	payload := map[string]any{
+		"preferences": prefs,
+	}
+	if snap != nil {
+		payload["overrides"] = snap.Overrides
+		payload["workspace_bound"] = snap.WorkspaceBound
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
 }
 
 func clamp(v, lo, hi float64) float64 {

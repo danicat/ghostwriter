@@ -16,26 +16,27 @@
 
 import {
   createFilePickerDialog,
+  createFolderSwitcher,
   createFormModal,
   createSettingsDialog,
   createToolbarLayoutSetting,
-  createWorkspaceBindControl,
   createZone1FileActions,
   dismissKitTooltips,
   getDefaultModalStack,
-  isScratchWorkspacePath,
   renderWorkspaceOverrideIndicator,
   type FilePickerDialogHandle,
   type FilePickerEntry,
   type FilePickerMode,
+  type FolderState,
+  type FolderSwitcherHandle,
   type FormModalHandle,
   type SettingsDialogHandle,
   type SettingsScope,
   type ThemePreference,
   type ToolbarLayout,
-  type WorkspaceBindControlHandle,
   type Zone1FileActionsHandle,
 } from '@danicat/mcp-app-kit-ui';
+import { createFilterCombobox } from './combobox';
 import {
   BootstrapPayload,
   DirEntry,
@@ -50,9 +51,10 @@ import {
 } from './types';
 import { icons } from './icons';
 import {
-  app,
   applyEffectiveTheme,
-  buildMicOptionsHtml,
+  buildClusterOptionsList,
+  buildMicOptionsList,
+  buildTimelineOptionsList,
   callTool,
   ensureSkillBindings,
   escapeHtml,
@@ -62,100 +64,104 @@ import {
   nextClusterName,
   normalizeUrl,
   pushUndo,
-  root,
   showStatus,
   state,
   storySkills,
   uiHooks,
 } from './state';
 import {
-  refreshHostCapabilities,
   triggerIllustrateForNode,
   triggerResearchForNode,
   triggerTaskForNode,
 } from './handoff';
 
-export function ensureWorkspaceBindControl(): WorkspaceBindControlHandle<BootstrapPayload & { workspace: string }> {
-  if (state.workspaceBindControl) return state.workspaceBindControl;
-  state.workspaceBindControl = createWorkspaceBindControl<BootstrapPayload & { workspace: string }>({
-    appName: 'Ghostwriter',
-    entrypointTool: 'open_ghostwriter',
-    canSendMessage: state.hostCanMessage,
-    unboundMode: 'scratch-resource',
-    lockTarget: root,
-    autoMountNoticeSlot: true,
-    allowRebind: false,
-    initialState: {
-      bound: state.workspaceBound && !isScratchWorkspacePath(state.workspaceDir),
-      workspace: state.workspaceDir || undefined,
-      repoName: state.workspaceInfo.label || undefined,
+function folderStateFromState(): FolderState | null {
+  if (!state.workspaceBound || !state.workspaceDir) return null;
+  const repoName = state.workspaceInfo.mainRepo
+    ? state.workspaceInfo.mainRepo.split(/[\\/]/).filter(Boolean).pop()
+    : state.workspaceDir.split(/[\\/]/).filter(Boolean).pop();
+  return {
+    path: state.workspaceDir,
+    homeDir: state.homeDir || undefined,
+    label: repoName || state.workspaceInfo.label || undefined,
+    worktree: {
+      kind: state.workspaceInfo.isWorktree ? 'linked' : (state.workspaceInfo.branch ? 'primary' : 'none'),
+      repoName: repoName || undefined,
       branch: state.workspaceInfo.branch || undefined,
-      isLinkedWorktree: Boolean(state.workspaceInfo.isWorktree),
     },
-    sendMessage: async (text) => {
-      state.workspaceBindControl?.hideNotice();
-      refreshHostCapabilities();
-      if (!state.hostCanMessage) {
-        return { isError: true };
-      }
-      return await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] });
-    },
-    callWaitTool: async ({ bind_token, timeout_ms }) => {
-      const res = await callTool<BootstrapPayload & { status?: string; bound?: boolean; reason?: string; workspace?: string }>(
-        'app_claim_workspace_bind',
-        { bind_token, timeout_ms },
-      );
-      if (res?.status === 'rejected') {
-        return {
-          status: 'rejected',
-          reason: res.reason || 'No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.',
-        };
-      }
-      if (res?.bound && res.story) {
-        return {
-          status: 'bound',
-          payload: { ...res, workspace: res.workspace || res.workspaceDir || '' },
-        };
-      }
-      return { status: 'pending' };
-    },
-    onBound: (payload) => {
-      state.workspaceBindControl?.hideNotice();
-      uiHooks.applyBootstrap(payload);
-      showStatus(`Connected to ${state.workspaceInfo.label}.`);
-    },
-  });
-  return state.workspaceBindControl;
+  };
 }
 
-export function syncWorkspaceBindControlState(): void {
-  const ctrl = ensureWorkspaceBindControl();
-  ctrl.setCanSendMessage(state.hostCanMessage);
-  const repoName = state.workspaceDir
-    ? (state.workspaceDir.split(/[\\/]/).filter(Boolean).pop() || state.workspaceInfo.label)
-    : undefined;
-  if (state.workspaceBound && ctrl.isBinding()) {
-    ctrl.notifyExternalBound({
-      story: state.story,
-      stories: state.stories,
-      availableSkills: state.availableSkills,
-      workspaceDir: state.workspaceDir,
-      workspaceInfo: state.workspaceInfo,
-      workspaceBound: true,
-      preferences: state.preferences,
-      settings: state.settingsSnapshot,
-      recorder: state.recorder,
-      workspace: state.workspaceDir,
-    });
-    return;
-  }
-  ctrl.setState({
-    bound: state.workspaceBound,
-    workspace: state.workspaceDir || undefined,
-    repoName,
-    branch: state.workspaceInfo.branch || undefined,
-    isLinkedWorktree: Boolean(state.workspaceInfo.isWorktree),
+function ensureFolderBrowserDialog(): FilePickerDialogHandle {
+  if (state.folderBrowserDialog) return state.folderBrowserDialog;
+  state.folderBrowserDialog = createFilePickerDialog({
+    mode: 'folder',
+    title: 'Select Project Folder',
+    workspaceBound: false,
+    modalStack: getDefaultModalStack(),
+    autoCloseOnConfirm: true,
+    listDirectory: async (dirPath) => {
+      const res = await callTool<{ dir: string; parent: string; entries: DirEntry[] }>('app_browse_dir', {
+        dir: dirPath || state.workspaceDir || state.homeDir || '',
+        scope: 'home',
+      });
+      const entries: FilePickerEntry[] = (res.entries || [])
+        .filter((e) => e.isDir)
+        .map((e) => ({
+          name: e.name,
+          path: e.path,
+          kind: 'directory',
+          size: e.size,
+        }));
+      return {
+        currentDir: res.dir,
+        parentDir: res.parent || null,
+        rootLabel: 'Home ($HOME)',
+        entries,
+      };
+    },
+    onConfirm: async (targetPath, meta) => {
+      const pickedDir = targetPath || meta.dir;
+      const res = await callTool<BootstrapPayload>('app_select_folder', { path: pickedDir });
+      uiHooks.applyBootstrap(res);
+      showStatus(`Opened folder ${state.workspaceInfo.label}.`, 2600, 'success');
+      return { savedPath: state.workspaceDir || pickedDir };
+    },
   });
+  return state.folderBrowserDialog;
+}
+
+export function ensureFolderSwitcher(): FolderSwitcherHandle {
+  if (state.folderSwitcher) return state.folderSwitcher;
+  state.folderSwitcher = createFolderSwitcher({
+    initialFolder: folderStateFromState(),
+    homeDir: state.homeDir || undefined,
+    placeholder: 'Select folder',
+    ariaLabel: 'Switch project folder',
+    storageKey: 'ghostwriter:recent-folders',
+    onSelectFolder: async (folderPath) => {
+      const res = await callTool<BootstrapPayload>('app_select_folder', { path: folderPath });
+      uiHooks.applyBootstrap(res);
+      showStatus(`Opened folder ${state.workspaceInfo.label}.`, 2600, 'success');
+      return folderStateFromState() || { path: folderPath, homeDir: state.homeDir || undefined };
+    },
+    onBrowse: async () => {
+      dismissKitTooltips();
+      const dlg = ensureFolderBrowserDialog();
+      await dlg.open({
+        mode: 'folder',
+        initialDir: state.workspaceDir || state.homeDir || null,
+        title: 'Select Project Folder',
+      });
+      return null;
+    },
+  });
+  return state.folderSwitcher;
+}
+
+export function syncFolderSwitcherState(): void {
+  const switcher = ensureFolderSwitcher();
+  switcher.setFolder(folderStateFromState(), { recordRecent: Boolean(state.workspaceBound && state.workspaceDir) });
 }
 
 export function ensureZone1FileActions(): Zone1FileActionsHandle {
@@ -199,7 +205,7 @@ export function ensureFilePickerDialog(): FilePickerDialogHandle {
         const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: targetPath });
         state.activeDrawer = 'none';
         uiHooks.applyBootstrap(res);
-        showStatus(`Opened "${res.story?.title || targetPath}".`, 3500);
+        showStatus(`Opened "${res.story?.title || targetPath}".`, 3500, 'success');
         return { savedPath: res.story?.folderPath || targetPath };
       }
       if (meta.mode === 'save') {
@@ -210,7 +216,7 @@ export function ensureFilePickerDialog(): FilePickerDialogHandle {
         state.activeDrawer = 'none';
         uiHooks.applyBootstrap(res);
         const saved = res.savedPath || state.story.folderPath;
-        showStatus(`Saved story to ${saved}`, 5500);
+        showStatus(`Saved story to ${saved}`, 5500, 'success');
         return { savedPath: saved };
       }
       await uiHooks.exportTimelineAsPNG(meta.dir);
@@ -273,13 +279,15 @@ export function openResearchModal(): void {
   modal.body.innerHTML = `
     <div class="field"><label>Topic or Question</label><input id="res-topic" type="text" placeholder="e.g. MCP Apps CSP sandbox limitations"/></div>
     <div class="field"><label>Focus / Sources to Look For (optional)</label><textarea id="res-notes" placeholder="Official specs, benchmarks, examples, or opposing views…"></textarea></div>
-    <div class="field"><label>Attach to Timeline</label><select id="res-timeline">
-      <option value="main">Sacred Timeline</option>
-      ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
-      <option value="">Floating (unattached)</option>
-    </select></div>
-    ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><select id="res-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label>Attach to Timeline</label><div id="res-timeline-slot"></div></div>
+    ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><div id="res-cluster-slot"></div></div>` : ''}
   `;
+  modal.body.querySelector('#res-timeline-slot')?.appendChild(
+    createFilterCombobox({ id: 'res-timeline', options: buildTimelineOptionsList(), value: 'main', ariaLabel: 'Attach to Timeline' }).element,
+  );
+  modal.body.querySelector('#res-cluster-slot')?.appendChild(
+    createFilterCombobox({ id: 'res-cluster', options: buildClusterOptionsList(), value: '', ariaLabel: 'Cluster' }).element,
+  );
   modal.open();
 }
 
@@ -338,14 +346,16 @@ export function openImageModal(): void {
         <div class="field"><label>Visual Type</label><select id="ill-style-sel">${styles.map(([id, label]) => `<option value="${id}" ${state.illustrateStyle === id ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
         <div class="field"><label>Aspect Ratio</label><select id="ill-aspect-sel">${aspects.map((ar) => `<option value="${ar}" ${state.illustrateAspect === ar ? 'selected' : ''}>${ar}</option>`).join('')}</select></div>
         <div class="field"><label>Visual Brief / Prompt</label><textarea id="ill-brief" placeholder="Describe the boxes, flow, metaphor, palette, or mood…"></textarea></div>
-        <div class="field"><label>Attach to Timeline</label><select id="ill-timeline">
-          <option value="main">Sacred Timeline</option>
-          ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
-          <option value="">Floating (unattached)</option>
-        </select></div>
-        ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><select id="ill-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+        <div class="field"><label>Attach to Timeline</label><div id="ill-timeline-slot"></div></div>
+        ${state.story.clusters.length > 0 ? `<div class="field"><label>Cluster (optional)</label><div id="ill-cluster-slot"></div></div>` : ''}
       `}
     `;
+    modal.body.querySelector('#ill-timeline-slot')?.appendChild(
+      createFilterCombobox({ id: 'ill-timeline', options: buildTimelineOptionsList(), value: 'main', ariaLabel: 'Attach to Timeline' }).element,
+    );
+    modal.body.querySelector('#ill-cluster-slot')?.appendChild(
+      createFilterCombobox({ id: 'ill-cluster', options: buildClusterOptionsList(), value: '', ariaLabel: 'Cluster' }).element,
+    );
     modal.body.querySelector('#img-tab-import')?.addEventListener('click', () => { imageTab = 'import'; renderImageTabs(); });
     modal.body.querySelector('#img-tab-generate')?.addEventListener('click', () => { imageTab = 'generate'; renderImageTabs(); });
     modal.body.querySelector('#img-browse-local')?.addEventListener('click', () => {
@@ -390,7 +400,7 @@ export function openSkillsModal(): void {
       state.story.skillBindings = draft;
       uiHooks.persistStory(true);
       uiHooks.renderAll();
-      showStatus(`Saved ${storySkills().length} skill binding(s).`);
+      showStatus(`Saved ${storySkills().length} skill binding(s).`, 2600, 'success');
     },
   });
 
@@ -422,22 +432,28 @@ export function openSkillsModal(): void {
       <div class="field" style="margin-bottom:10px">
         <label>By Card Type</label>
         <div style="font-size:11px;color:var(--ui-text-muted);margin-bottom:4px">Activated when processing cards of the selected kind.</div>
-        <select id="sk-card-kind" style="margin-bottom:6px">
-          ${cardKinds.map(([k, lbl]) => {
-            const cnt = draft.byCardType?.[k]?.length || 0;
-            return `<option value="${k}" ${activeCardKind === k ? 'selected' : ''}>${lbl}${cnt > 0 ? ` (${cnt})` : ''}</option>`;
-          }).join('')}
-        </select>
+        <div id="sk-card-kind-slot" style="margin-bottom:6px"></div>
         <div class="skill-chip-list">
           ${Array.from(new Set([...state.availableSkills.map((s) => s.name), ...cardList])).map((name) => `<button type="button" class="skill-chip ${cardList.includes(name) ? 'active' : ''}" data-sk-sec="card" data-sk-name="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join('') || '<span style="font-size:11px;color:var(--ui-text-muted)">No installed skills found.</span>'}
         </div>
       </div>
       ${renderSection('review', 'Review', 'Run after all cards are drafted (Phase 3 review).', draft.review || [])}
     `;
-    modal.body.querySelector('#sk-card-kind')?.addEventListener('change', (e) => {
-      activeCardKind = ((e.target as HTMLSelectElement).value as NodeKind) || 'note';
-      renderSkillsBody();
-    });
+    modal.body.querySelector('#sk-card-kind-slot')?.appendChild(
+      createFilterCombobox({
+        id: 'sk-card-kind',
+        ariaLabel: 'Card type',
+        value: activeCardKind,
+        options: cardKinds.map(([k, lbl]) => {
+          const cnt = draft.byCardType?.[k]?.length || 0;
+          return { value: k, label: `${lbl}${cnt > 0 ? ` (${cnt})` : ''}` };
+        }),
+        onChange: (val) => {
+          activeCardKind = (val as NodeKind) || 'note';
+          renderSkillsBody();
+        },
+      }).element,
+    );
     modal.body.querySelectorAll('[data-sk-sec]').forEach((el) => {
       el.addEventListener('click', () => {
         const sec = (el as HTMLElement).dataset.skSec!;
@@ -480,20 +496,22 @@ export function openTaskModal(): void {
       if (runImmediately && node) {
         void triggerTaskForNode(node);
       } else if (node) {
-        showStatus('Task card added to canvas.');
+        showStatus('Task card added to canvas.', 2600, 'success');
       }
     },
   });
   modal.body.innerHTML = `
     <div class="field"><label>Task Title</label><input id="task-title" type="text" placeholder="e.g. Summarise group into one card"/></div>
     <div class="field"><label>Instructions for Host AI</label><textarea id="task-body" rows="4" placeholder="e.g. Summarise all cards in this cluster and replace them with one concise card…"></textarea></div>
-    <div class="field"><label>Attach to Timeline</label><select id="task-timeline">
-      <option value="main">Sacred Timeline</option>
-      ${state.story.timelines.filter((t) => t.id !== 'main').map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
-      <option value="">Floating (unattached)</option>
-    </select></div>
-    ${state.story.clusters.length > 0 ? `<div class="field"><label>Target Cluster (optional)</label><select id="task-cluster"><option value="">None</option>${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}">${escapeHtml(cl.title)}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label>Attach to Timeline</label><div id="task-timeline-slot"></div></div>
+    ${state.story.clusters.length > 0 ? `<div class="field"><label>Target Cluster (optional)</label><div id="task-cluster-slot"></div></div>` : ''}
   `;
+  modal.body.querySelector('#task-timeline-slot')?.appendChild(
+    createFilterCombobox({ id: 'task-timeline', options: buildTimelineOptionsList(), value: 'main', ariaLabel: 'Attach to Timeline' }).element,
+  );
+  modal.body.querySelector('#task-cluster-slot')?.appendChild(
+    createFilterCombobox({ id: 'task-cluster', options: buildClusterOptionsList(), value: '', ariaLabel: 'Target Cluster' }).element,
+  );
   modal.open();
 }
 
@@ -540,7 +558,7 @@ export function openBranchModal(): void {
       state.selectedClusterId = null;
       uiHooks.persistStory(true);
       uiHooks.renderAll();
-      showStatus(`Added branch "${title}".`);
+      showStatus(`Added branch "${title}".`, 2600, 'success');
     },
   });
   modal.body.innerHTML = `
@@ -573,7 +591,7 @@ export function openClusterModal(): void {
       }
       uiHooks.persistStory(true);
       uiHooks.renderAll();
-      showStatus(`Created cluster "${title}".`);
+      showStatus(`Created cluster "${title}".`, 2600, 'success');
     },
   });
   modal.body.innerHTML = `
@@ -582,11 +600,11 @@ export function openClusterModal(): void {
       <option value="#C7D2FE">Periwinkle</option><option value="#86EFAC">Pistachio</option>
       <option value="#FDA4AF">Strawberry</option><option value="#FEF08A">Lemon</option><option value="#FDBA74">Apricot</option>
     </select></div>
-    <div class="field"><label>Timeline Anchor (optional)</label><select id="cl-timeline">
-      <option value="">Floating (unattached)</option>
-      ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}">${escapeHtml(tl.title)}</option>`).join('')}
-    </select></div>
+    <div class="field"><label>Timeline Anchor (optional)</label><div id="cl-timeline-slot"></div></div>
   `;
+  modal.body.querySelector('#cl-timeline-slot')?.appendChild(
+    createFilterCombobox({ id: 'cl-timeline', options: buildTimelineOptionsList({ floatingFirst: true }), value: '', ariaLabel: 'Timeline Anchor' }).element,
+  );
   modal.open();
 }
 
@@ -656,7 +674,7 @@ async function commitPendingSettings(): Promise<void> {
   }
   clearPendingSettingsDraft();
   applyCommittedPreferences(true);
-  showStatus('Settings saved.', 2000);
+  showStatus('Settings saved.', 2000, 'success');
 }
 
 export function ensureSettingsDialog(): SettingsDialogHandle {
@@ -764,9 +782,9 @@ async function resetWorkspaceSetting(key?: string): Promise<void> {
     applyCommittedPreferences(!hasPendingThemePreview());
     dlg.setDirty(hasPendingSettingsDraft());
     renderSettingsBody();
-    showStatus(key ? `Reset "${key}" to General.` : 'Reset all workspace overrides to General.', 2200);
+    showStatus(key ? `Reset "${key}" to General.` : 'Reset all workspace overrides to General.', 2200, 'success');
   } catch (err: any) {
-    showStatus(`Could not reset setting: ${err?.message || String(err)}`, 4000);
+    showStatus(`Could not reset setting: ${err?.message || String(err)}`, 4000, 'danger');
   }
 }
 
@@ -780,7 +798,6 @@ export function renderSettingsBody(): void {
   const savedGrid = getDraftPref<boolean>(scope, 'showGrid', true);
   const savedFmt = getDraftPref<string>(scope, 'defaultFormat', 'short_story');
   const savedToolbar = getDraftPref<ToolbarLayout>(scope, 'toolbarLayout', 'scroll');
-  const micOptions = buildMicOptionsHtml(savedMicId);
 
   body.innerHTML = `
     <div class="settings-section">
@@ -805,10 +822,8 @@ export function renderSettingsBody(): void {
           <span id="ov-mic"></span>
         </div>
         <div class="row" style="gap:6px">
-          <select id="pref-mic" class="input" style="flex:1" ${!state.recorder.available || state.recorder.recording ? 'disabled' : ''}>
-            ${micOptions}
-          </select>
-          <button class="icon-btn" id="btn-refresh-mics" title="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(14)}</button>
+          <div id="pref-mic-slot" style="flex:1"></div>
+          <button class="icon-btn" id="btn-refresh-mics" data-kit-tooltip="Refresh microphone list" aria-label="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(14)}</button>
         </div>
         <div style="font-size:11px;color:var(--ui-text-muted);margin-top:4px">${escapeHtml(state.recorder.detail)}</div>
       </div>
@@ -829,17 +844,7 @@ export function renderSettingsBody(): void {
           <label for="pref-format">Default Materialise Format</label>
           <span id="ov-format"></span>
         </div>
-        <select id="pref-format" class="input">
-          <option value="blog_post" ${savedFmt === 'blog_post' ? 'selected' : ''}>Blog Post</option>
-          <option value="social_campaign" ${savedFmt === 'social_campaign' ? 'selected' : ''}>Social Campaign</option>
-          <option value="short_story" ${savedFmt === 'short_story' ? 'selected' : ''}>Short Story</option>
-          <option value="poem" ${savedFmt === 'poem' ? 'selected' : ''}>Poem</option>
-          <option value="chapter" ${savedFmt === 'chapter' ? 'selected' : ''}>Chapter</option>
-          <option value="book" ${savedFmt === 'book' ? 'selected' : ''}>Book</option>
-          <option value="screenplay" ${savedFmt === 'screenplay' ? 'selected' : ''}>Screenplay</option>
-          <option value="play" ${savedFmt === 'play' ? 'selected' : ''}>Stage Play</option>
-          <option value="outline" ${savedFmt === 'outline' ? 'selected' : ''}>Outline</option>
-        </select>
+        <div id="pref-format-slot"></div>
       </div>
       ${state.workspaceBound && (state.settingsSnapshot?.overrides?.length || 0) > 0 ? `
         <div style="margin-top:8px">
@@ -848,10 +853,41 @@ export function renderSettingsBody(): void {
       ` : ''}
     </div>
     <div class="settings-section">
-      <h3>Workspace</h3>
-      <div class="readonly-pill"><strong>${state.workspaceBound ? 'Bound Workspace' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}${state.workspaceDir ? `<div class="path-text">${formatPathHtml(state.workspaceDir)}</div>` : ''}</div>
+      <h3>Folder</h3>
+      <div class="readonly-pill"><strong>${state.workspaceBound ? 'Active Folder' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}${state.workspaceDir ? `<div class="path-text">${formatPathHtml(state.workspaceDir)}</div>` : ''}</div>
     </div>
   `;
+
+  const formatOptions = [
+    { value: 'blog_post', label: 'Blog Post' },
+    { value: 'social_campaign', label: 'Social Campaign' },
+    { value: 'short_story', label: 'Short Story' },
+    { value: 'poem', label: 'Poem' },
+    { value: 'chapter', label: 'Chapter' },
+    { value: 'book', label: 'Book' },
+    { value: 'screenplay', label: 'Screenplay' },
+    { value: 'play', label: 'Stage Play' },
+    { value: 'outline', label: 'Outline' },
+  ];
+  body.querySelector('#pref-mic-slot')?.appendChild(
+    createFilterCombobox({
+      id: 'pref-mic',
+      ariaLabel: 'Input Microphone',
+      options: buildMicOptionsList(savedMicId),
+      value: savedMicId,
+      disabled: !state.recorder.available || state.recorder.recording,
+      onChange: (val) => stageScopedSetting(scope, 'microphoneId', val, ''),
+    }).element,
+  );
+  body.querySelector('#pref-format-slot')?.appendChild(
+    createFilterCombobox({
+      id: 'pref-format',
+      ariaLabel: 'Default Materialise Format',
+      options: formatOptions,
+      value: savedFmt,
+      onChange: (val) => stageScopedSetting(scope, 'defaultFormat', val, 'short_story'),
+    }).element,
+  );
 
   const toolbarLayoutControl = createToolbarLayoutSetting({
     label: 'Tool bar layout',
@@ -896,18 +932,14 @@ export function renderSettingsBody(): void {
     }
   });
 
-  body.querySelector('#pref-mic')?.addEventListener('change', (e) => {
-    const val = (e.target as HTMLSelectElement).value;
-    stageScopedSetting(scope, 'microphoneId', val, '');
-  });
   body.querySelector('#btn-refresh-mics')?.addEventListener('click', async () => {
     try {
       const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
       state.recorder = st.recorder;
       renderSettingsBody();
-      showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800);
+      showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800, 'info');
     } catch (err: any) {
-      showStatus(`Could not refresh microphones: ${err.message}`, 3000);
+      showStatus(`Could not refresh microphones: ${err.message}`, 3000, 'danger');
     }
   });
   body.querySelector('#pref-snap')?.addEventListener('change', (e) => {
@@ -915,9 +947,6 @@ export function renderSettingsBody(): void {
   });
   body.querySelector('#pref-grid')?.addEventListener('change', (e) => {
     stageScopedSetting(scope, 'showGrid', (e.target as HTMLInputElement).checked, true);
-  });
-  body.querySelector('#pref-format')?.addEventListener('change', (e) => {
-    stageScopedSetting(scope, 'defaultFormat', (e.target as HTMLSelectElement).value, 'short_story');
   });
   body.querySelector('#btn-reset-all-ws')?.addEventListener('click', () => {
     void resetWorkspaceSetting();

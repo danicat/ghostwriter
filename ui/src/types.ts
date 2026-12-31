@@ -181,9 +181,11 @@ export interface BootstrapPayload {
   stories: StorySummary[];
   availableSkills?: SkillInfo[];
   workspaceDir: string;
+  homeDir?: string;
   workspaceInfo?: WorkspaceInfo;
   preferences: Preferences;
   settings?: SettingsSnapshot | null;
+  settingsDigest?: string;
   recorder: RecorderStatus;
 }
 

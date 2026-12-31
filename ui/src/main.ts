@@ -18,12 +18,14 @@ import './styles.css';
 import {
   createResponsiveToolbar,
   initKitTooltips,
-  isScratchWorkspacePath,
+  type HostContextLike,
 } from '@danicat/mcp-app-kit-ui';
 import {
   BootstrapPayload,
   DirEntry,
+  Preferences,
   RecorderStatus,
+  SettingsSnapshot,
   Story,
   StoryEdge,
   StoryNode,
@@ -68,8 +70,8 @@ import {
 } from './state';
 import { refreshHostCapabilities, renderZone4 } from './handoff';
 import {
+  ensureFolderSwitcher,
   ensureSettingsDialog,
-  ensureWorkspaceBindControl,
   ensureZone1FileActions,
   openBranchModal,
   openClusterModal,
@@ -80,7 +82,7 @@ import {
   openSkillsModal,
   openTaskModal,
   openUrlModal,
-  syncWorkspaceBindControlState,
+  syncFolderSwitcherState,
 } from './modals';
 import { loadPreviewForRelPath, loadVersionsList, renderDrawer, requestCloseInspector } from './drawers';
 
@@ -112,7 +114,7 @@ function persistStory(immediate = false, opts?: { replace?: boolean }): void {
           state.story = res.story;
           ensureSkillBindings();
           renderAll();
-          showStatus('Synced updates from Antigravity.');
+          showStatus('Synced updates from Host AI.', 2600, 'info');
         } else {
           if (res.story.folderPath && res.story.folderPath !== state.story.folderPath) {
             state.previewCache.clear();
@@ -124,7 +126,7 @@ function persistStory(immediate = false, opts?: { replace?: boolean }): void {
         }
       }
     } catch (err: any) {
-      showStatus(`Save error: ${err.message}`, 4000);
+      showStatus(`Save error: ${err.message}`, 4000, 'danger');
     } finally {
       state.saveInFlight = false;
     }
@@ -146,7 +148,7 @@ function performUndo(): void {
   clearStaleSelection();
   persistStory(true, { replace: true });
   renderAll();
-  showStatus('Undid last change.');
+  showStatus('Undid last change.', 2000, 'info');
 }
 
 function performRedo(): void {
@@ -158,7 +160,7 @@ function performRedo(): void {
   clearStaleSelection();
   persistStory(true, { replace: true });
   renderAll();
-  showStatus('Redid change.');
+  showStatus('Redid change.', 2000, 'info');
 }
 
 function clearStaleSelection(): void {
@@ -188,23 +190,42 @@ async function syncFromDisk(manual = false): Promise<void> {
   if (!manual && (activeTag === 'INPUT' || activeTag === 'TEXTAREA')) return;
   state.syncInFlight = true;
   try {
-    const res = await callTool<{ changed?: boolean; story?: Story }>('app_sync_story', {
+    const res = await callTool<{
+      changed?: boolean;
+      story?: Story;
+      settingsChanged?: boolean;
+      preferences?: Preferences;
+      settings?: SettingsSnapshot | null;
+      settingsDigest?: string;
+    }>('app_sync_story', {
       storyDir: state.story.folderPath,
       revision: state.story.revision || 0,
       updatedAt: state.story.updatedAt || '',
+      settingsDigest: state.settingsDigest || '',
     });
     if (state.draftNewNodeId || state.saveInFlight || state.saveDebounce) return;
+    if (res?.settingsDigest) state.settingsDigest = res.settingsDigest;
+    if (res?.settingsChanged && res.preferences) {
+      state.preferences = res.preferences;
+      if (res.settings !== undefined) state.settingsSnapshot = res.settings;
+      if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
+      state.responsiveToolbar?.setLayout(state.preferences.toolbarLayout === 'wrap' ? 'wrap' : 'scroll');
+      applyEffectiveTheme();
+      renderCanvasOnly();
+    }
     if (res?.changed && res.story) {
       state.story = res.story;
       ensureSkillBindings();
       clearStaleSelection();
       renderAll();
-      showStatus('Canvas refreshed with latest updates.', 1800);
+      showStatus('Canvas refreshed with latest updates.', 1800, 'info');
     } else if (manual) {
-      showStatus('Canvas is up to date.', 1400);
+      showStatus('Canvas is up to date.', 1400, 'info');
     }
-  } catch {
-    // Ignore transient poll errors while host reloads.
+  } catch (err: any) {
+    if (manual) {
+      showStatus(`Sync failed: ${err?.message || 'could not reach local server'}`, 3500, 'danger');
+    }
   } finally {
     state.syncInFlight = false;
   }
@@ -224,6 +245,7 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   }
   if (payload.stories) state.stories = payload.stories;
   if (payload.availableSkills) state.availableSkills = payload.availableSkills;
+  if (payload.homeDir !== undefined) state.homeDir = payload.homeDir || '';
   if (payload.workspaceDir !== undefined) state.workspaceDir = payload.workspaceDir;
   if (payload.workspaceInfo) state.workspaceInfo = payload.workspaceInfo;
   if (payload.workspaceBound !== undefined) {
@@ -231,16 +253,10 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   } else if (payload.workspaceDir !== undefined) {
     state.workspaceBound = Boolean(payload.workspaceDir);
   }
-  // Mechanical client-side scratch-path guard (v0.3.0): never render a scratch dir as a bound workspace.
-  if (isScratchWorkspacePath(state.workspaceDir)) {
-    state.workspaceBound = false;
-    state.workspaceDir = '';
-    state.workspaceInfo = { scopeKey: '', label: 'Unbound scratchpad' };
-    state.isScratch = true;
-  }
-  if (payload.isScratch !== undefined && !isScratchWorkspacePath(state.workspaceDir)) state.isScratch = Boolean(payload.isScratch);
+  if (payload.isScratch !== undefined) state.isScratch = Boolean(payload.isScratch);
   if (payload.scratchResourceUri !== undefined) state.scratchResourceUri = payload.scratchResourceUri || '';
   if (payload.settings !== undefined) state.settingsSnapshot = payload.settings || null;
+  if (payload.settingsDigest !== undefined) state.settingsDigest = payload.settingsDigest || '';
   if (payload.preferences) {
     state.preferences = payload.preferences;
     if (state.preferences.defaultFormat) state.materialiseFormat = state.preferences.defaultFormat;
@@ -251,7 +267,7 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
   }
   if (payload.recorder) state.recorder = payload.recorder;
 
-  syncWorkspaceBindControlState();
+  syncFolderSwitcherState();
   if (state.settingsDialog) {
     state.settingsDialog.setWorkspaceBound(state.workspaceBound, state.workspaceInfo.label || state.workspaceDir);
   }
@@ -340,7 +356,7 @@ function renderCanvasOnly(): void {
 
 async function exportTimelineAsPNG(targetDir?: string): Promise<void> {
   if (!state.story.folderPath && !targetDir) {
-    showStatus('No active story to export.', 3000);
+    showStatus('No active story to export.', 3000, 'warning');
     return;
   }
   // In unbound scratch mode, never silently write into the hidden scratch folder:
@@ -353,7 +369,7 @@ async function exportTimelineAsPNG(targetDir?: string): Promise<void> {
   const worldEl = svgEl?.querySelector('#world') as SVGGElement | null;
   if (!svgEl || !worldEl) return;
 
-  showStatus('Rendering high-resolution timeline PNG…', 0);
+  showStatus('Rendering high-resolution timeline PNG…', 0, 'info');
   try {
     const bbox = worldEl.getBBox();
     const padX = 56;
@@ -474,9 +490,9 @@ async function exportTimelineAsPNG(targetDir?: string): Promise<void> {
       filename,
       data: pngDataUrl,
     });
-    showStatus(`Exported ${saved.filename} (${canvas.width}×${canvas.height}) → ${saved.absPath}`, 6000);
+    showStatus(`Exported ${saved.filename} (${canvas.width}×${canvas.height}) → ${saved.absPath}`, 6000, 'success');
   } catch (err: any) {
-    showStatus(`Export failed: ${err.message}`, 5000);
+    showStatus(`Export failed: ${err.message}`, 5000, 'danger');
   }
 }
 
@@ -555,7 +571,7 @@ function commitDraftNewNode(silent = false): void {
   pushUndo();
   state.story.nodes.splice(idx, 0, node);
   persistStory(true);
-  if (!silent) showStatus(`Saved note "${node.title}".`, 1800);
+  if (!silent) showStatus(`Saved note "${node.title}".`, 1800, 'success');
 }
 
 function resolveDraftNewNode(rerender = false): void {
@@ -696,7 +712,7 @@ function createVoiceNoteCard(): void {
   state.selectedNodeId = node.id;
   state.activeDrawer = 'inspector';
   renderAll();
-  showStatus('Voice card placed — drag it anywhere and click Record when ready.', 3200);
+  showStatus('Voice card placed — drag it anywhere and click Record when ready.', 3200, 'info');
 }
 
 async function toggleRecordingForNode(targetNodeId?: string): Promise<void> {
@@ -724,11 +740,11 @@ async function toggleRecordingForNode(targetNodeId?: string): Promise<void> {
       }, 1000);
       const chosenDev = (state.recorder.devices || []).find((d) => d.id === state.preferences.microphoneId);
       const micNote = chosenDev ? ` (${chosenDev.name})` : '';
-      showStatus(`Recording voice note${micNote}… click Stop when done.`, 0);
+      showStatus(`Recording voice note${micNote}… click Stop when done.`, 0, 'info');
       renderAll();
     } catch (err: any) {
       state.recordingNodeId = null;
-      showStatus(`Mic error: ${err.message}`, 5000);
+      showStatus(`Mic error: ${err.message}`, 5000, 'danger');
     }
   } else {
     if (state.recTimerHandle) {
@@ -770,11 +786,11 @@ async function toggleRecordingForNode(targetNodeId?: string): Promise<void> {
           durationSec: r.durationSec || state.recSeconds,
         });
       }
-      showStatus(`Saved voice note (${dur}s).`, 3000);
+      showStatus(`Saved voice note (${dur}s).`, 3000, 'success');
       renderAll();
     } catch (err: any) {
       state.recorder.recording = false;
-      showStatus(`Stop error: ${err.message}`, 5000);
+      showStatus(`Stop error: ${err.message}`, 5000, 'danger');
       renderAll();
     }
   }
@@ -802,7 +818,7 @@ async function openDirectoryPicker(
     state.pickerEntries = res.entries || [];
     renderDrawer();
   } catch (err: any) {
-    showStatus(`Browse failed: ${err.message}`, 4000);
+    showStatus(`Browse failed: ${err.message}`, 4000, 'danger');
   }
 }
 
@@ -818,7 +834,7 @@ async function importDroppedFiles(files: FileList): Promise<void> {
   if (!state.story.folderPath || files.length === 0) return;
   for (const file of Array.from(files)) {
     if (file.size > 15 * 1024 * 1024) {
-      showStatus(`${file.name} is over 15 MB; use Image, Video, or File to copy directly on disk.`, 4500);
+      showStatus(`${file.name} is over 15 MB; use Image, Video, or File to copy directly on disk.`, 4500, 'warning');
       continue;
     }
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -842,9 +858,9 @@ async function importDroppedFiles(files: FileList): Promise<void> {
         mimeType: res.mimeType,
         sizeBytes: res.sizeBytes,
       });
-      showStatus(`Attached ${file.name}.`);
+      showStatus(`Attached ${file.name}.`, 2600, 'success');
     } catch (err: any) {
-      showStatus(`Drop failed: ${err.message}`, 4500);
+      showStatus(`Drop failed: ${err.message}`, 4500, 'danger');
     }
   }
 }
@@ -900,7 +916,7 @@ function renderAll(): void {
       <div class="zone1-left">
         ${brandLogoSVG('gw-sticker-halo-top', 22)}
         <button class="story-pill" id="btn-story-pill" data-kit-tooltip="Rename or switch story">${escapeHtml(state.story.title)}</button>
-        <span id="zone1-bind-slot"></span>
+        <span id="zone1-folder-slot"></span>
       </div>
       <div class="zone1-right">
         <span id="zone1-file-actions-slot"></span>
@@ -1080,7 +1096,7 @@ function renderAll(): void {
       state.activeDrawer = 'none';
       persistStory(true);
       renderAll();
-      showStatus(isArc ? 'Added dashed narrative arc (⌘Z to undo · double-click to edit label).' : 'Connected cards (⌘Z to undo · double-click edge to edit).');
+      showStatus(isArc ? 'Added dashed narrative arc (⌘Z to undo · double-click to edit label).' : 'Connected cards (⌘Z to undo · double-click edge to edit).', 2600, 'success');
     },
     onBranchForkAt: (parentId, forkT, offsetY) => {
       pushUndo();
@@ -1104,7 +1120,7 @@ function renderAll(): void {
       state.activeDrawer = 'inspector';
       persistStory(true);
       renderAll();
-      showStatus(`Forked "${br.title}" at ${Math.round(forkT)}% (⌘Z to undo).`);
+      showStatus(`Forked "${br.title}" at ${Math.round(forkT)}% (⌘Z to undo).`, 2600, 'success');
     },
     onBeforeMutate: () => {
       pushUndo();
@@ -1141,15 +1157,10 @@ function renderAll(): void {
     renderAll();
   });
 
-  // Mount persistent Zone 1 workspace bind control (with built-in Zone 1 notice slot),
+  // Mount persistent Zone 1 direct Folder Switcher (Browse... + Recent folders),
   // standard Zone 1 File Actions (Open / Save), and Responsive Toolbar (Wrap / Scroll).
-  const bindCtrl = ensureWorkspaceBindControl();
-  const bindSlot = document.getElementById('zone1-bind-slot');
-  if (bindSlot) bindSlot.appendChild(bindCtrl.element);
-  const headerEl = root.querySelector('.kit-zone-header');
-  if (headerEl && bindCtrl.noticeBanner.element.parentNode !== headerEl.parentNode) {
-    headerEl.insertAdjacentElement('afterend', bindCtrl.noticeBanner.element);
-  }
+  const folderSlot = document.getElementById('zone1-folder-slot');
+  if (folderSlot) folderSlot.appendChild(ensureFolderSwitcher().element);
   const fileActionsSlot = document.getElementById('zone1-file-actions-slot');
   if (fileActionsSlot) fileActionsSlot.appendChild(ensureZone1FileActions().element);
 
@@ -1336,7 +1347,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 app.ontoolinput = () => {
-  showStatus('Loading Ghostwriter canvas…', 1500);
+  showStatus('Loading Ghostwriter canvas…', 1500, 'info');
 };
 
 app.ontoolresult = (result) => {
@@ -1346,9 +1357,8 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
-  state.lastHostContext = ctx || null;
+  state.lastHostContext = (ctx as unknown as HostContextLike) || null;
   refreshHostCapabilities();
-  syncWorkspaceBindControlState();
   applyEffectiveTheme();
   renderZone4();
 };
@@ -1362,9 +1372,9 @@ async function init(): Promise<void> {
     await app.connect();
     state.connected = true;
     refreshHostCapabilities();
-    syncWorkspaceBindControlState();
+    syncFolderSwitcherState();
 
-    state.lastHostContext = app.getHostContext() || null;
+    state.lastHostContext = (app.getHostContext() as unknown as HostContextLike) || null;
     applyEffectiveTheme();
     renderZone4();
 

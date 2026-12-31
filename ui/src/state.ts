@@ -22,13 +22,14 @@ import {
   formatPathWithSlashBreaks,
   type FilePickerDialogHandle,
   type FilePickerMode,
+  type FolderSwitcherHandle,
   type FormModalHandle,
   type HostContextLike,
   type KitTooltipsHandle,
   type ResponsiveToolbarHandle,
   type SettingsDialogHandle,
   type ToastRegionHandle,
-  type WorkspaceBindControlHandle,
+  type ToastTone,
   type Zone1FileActionsHandle,
 } from '@danicat/mcp-app-kit-ui';
 import {
@@ -92,6 +93,7 @@ export const state = {
   stories: [] as StorySummary[],
   availableSkills: [] as SkillInfo[],
   workspaceDir: '',
+  homeDir: '',
   workspaceBound: false,
   isScratch: true,
   scratchResourceUri: '',
@@ -99,6 +101,7 @@ export const state = {
   preferences: { defaultFormat: 'short_story', snapToTimeline: true, showGrid: true, toolbarLayout: 'scroll', theme: 'system' } as Preferences,
   lastHostContext: null as HostContextLike | null,
   settingsSnapshot: null as SettingsSnapshot | null,
+  settingsDigest: '',
   recorder: { available: false, backend: 'none', detail: 'Checking…', recording: false } as RecorderStatus,
 
   camera: { x: -40, y: 10, scale: 0.78 } as Camera,
@@ -167,6 +170,7 @@ export const state = {
 
   hostCanMessage: false,
   hostCanContext: false,
+  hostCanResourceLink: false,
   hostCanOpenLinks: false,
   connected: false,
   saveInFlight: false,
@@ -182,7 +186,8 @@ export const state = {
 
   toastRegion: null as ToastRegionHandle | null,
   kitTooltips: null as KitTooltipsHandle | null,
-  workspaceBindControl: null as WorkspaceBindControlHandle<BootstrapPayload & { workspace: string }> | null,
+  folderSwitcher: null as FolderSwitcherHandle | null,
+  folderBrowserDialog: null as FilePickerDialogHandle | null,
   zone1FileActions: null as Zone1FileActionsHandle | null,
   filePickerDialog: null as FilePickerDialogHandle | null,
   responsiveToolbar: null as ResponsiveToolbarHandle | null,
@@ -272,19 +277,13 @@ export function hideTooltip(): void {
   dismissKitTooltips();
 }
 
-export function showStatus(msg: string, duration = 2600): void {
+export type { ToastTone };
+
+export function showStatus(msg: string, duration = 2600, tone: ToastTone = 'info'): void {
   dismissKitTooltips();
   state.statusMsg = msg;
   if (state.statusTimer) window.clearTimeout(state.statusTimer);
   if (!msg) return;
-  const lower = msg.toLowerCase();
-  const tone = lower.includes('failed') || lower.includes('error') || lower.includes('could not')
-    ? 'danger'
-    : lower.includes('cannot') || lower.includes('warning')
-      ? 'warning'
-      : lower.includes('saved') || lower.includes('exported') || lower.includes('connected') || lower.includes('created') || lower.includes('added')
-        ? 'success'
-        : 'info';
   ensureToastRegion().show({
     id: 'gw-status',
     tone,
@@ -336,7 +335,7 @@ export function formatPathHtml(rawPath: string): string {
   return formatPathWithSlashBreaks(rawPath).outerHTML;
 }
 
-export function buildMicOptionsHtml(savedMicId: string): string {
+export function buildMicOptionsList(savedMicId: string): Array<{ value: string; label: string }> {
   const devices = state.recorder.devices || [];
   const defaultDev = devices.find((d) => d.isDefault);
   const effectiveSaved = savedMicId && defaultDev && savedMicId === defaultDev.id ? '' : savedMicId;
@@ -344,10 +343,38 @@ export function buildMicOptionsHtml(savedMicId: string): string {
   const defaultLabel = defaultDev ? `System Default (${defaultDev.name})` : 'System Default';
   const nonDefaultDevices = devices.filter((d) => !d.isDefault);
   return [
-    `<option value="" ${effectiveSaved === '' ? 'selected' : ''}>${escapeHtml(defaultLabel)}</option>`,
-    ...nonDefaultDevices.map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === effectiveSaved ? 'selected' : ''}>${escapeHtml(d.name)}</option>`),
-    ...(savedMissing ? [`<option value="${escapeHtml(effectiveSaved)}" selected>Saved microphone (disconnected)</option>`] : []),
-  ].join('');
+    { value: '', label: defaultLabel },
+    ...nonDefaultDevices.map((d) => ({ value: d.id, label: d.name })),
+    ...(savedMissing ? [{ value: effectiveSaved, label: 'Saved microphone (disconnected)' }] : []),
+  ];
+}
+
+export function buildMicOptionsHtml(savedMicId: string): string {
+  const devices = state.recorder.devices || [];
+  const defaultDev = devices.find((d) => d.isDefault);
+  const effectiveSaved = savedMicId && defaultDev && savedMicId === defaultDev.id ? '' : savedMicId;
+  return buildMicOptionsList(savedMicId)
+    .map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === effectiveSaved ? 'selected' : ''}>${escapeHtml(o.label)}</option>`)
+    .join('');
+}
+
+export function buildTimelineOptionsList(opts?: { includeFloating?: boolean; floatingFirst?: boolean }): Array<{ value: string; label: string }> {
+  const includeFloating = opts?.includeFloating ?? true;
+  const floatingFirst = opts?.floatingFirst ?? false;
+  const items: Array<{ value: string; label: string }> = state.story.timelines.map((tl) => ({
+    value: tl.id,
+    label: tl.id === 'main' ? 'Sacred Timeline' : tl.title,
+  }));
+  if (!includeFloating) return items;
+  const floating = { value: '', label: 'Floating (unattached)' };
+  return floatingFirst ? [floating, ...items] : [...items, floating];
+}
+
+export function buildClusterOptionsList(): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: 'None' },
+    ...state.story.clusters.map((cl) => ({ value: cl.id, label: cl.title })),
+  ];
 }
 
 export function nextClusterName(): string {

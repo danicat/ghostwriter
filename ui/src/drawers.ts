@@ -19,9 +19,12 @@ import { resizeStorySpine, SPINE_X0, spineWidth } from './canvas';
 import { icons } from './icons';
 import { contentLabelForNodeKind, resolveInspectorDropdowns } from './inspector_helpers';
 import { renderSafeMarkdown } from './markdown';
+import { createFilterCombobox } from './combobox';
 import {
   app,
-  buildMicOptionsHtml,
+  buildClusterOptionsList,
+  buildMicOptionsList,
+  buildTimelineOptionsList,
   callTool,
   defaultCoverMeta,
   ensureSkillBindings,
@@ -143,7 +146,7 @@ export async function loadVersionDetail(versionId: string): Promise<void> {
     };
     if (state.activeDrawer === 'versions') renderDrawer();
   } catch (err: any) {
-    showStatus(`Could not load ${versionId}: ${err?.message || String(err)}`, 4000);
+    showStatus(`Could not load ${versionId}: ${err?.message || String(err)}`, 4000, 'danger');
   }
 }
 
@@ -361,9 +364,9 @@ export function renderDrawer(): void {
             state.versions = state.versions.map((v) => (v.id === res.meta.id ? res.meta : v));
           }
           renderDrawer();
-          showStatus(`Saved ${verdictLabel(pendingVerdict).toLowerCase()} review for ${sel.meta.id}.`, 2400);
+          showStatus(`Saved ${verdictLabel(pendingVerdict).toLowerCase()} review for ${sel.meta.id}.`, 2400, 'success');
         } catch (err: any) {
-          showStatus(`Review save failed: ${err?.message || String(err)}`, 4000);
+          showStatus(`Review save failed: ${err?.message || String(err)}`, 4000, 'danger');
         }
       });
       document.getElementById('btn-ver-add-timeline')?.addEventListener('click', () => {
@@ -375,7 +378,7 @@ export function renderDrawer(): void {
           body: sel.meta.reviewNotes || '',
           timelineId: 'main',
         }, true);
-        showStatus(`Added ${sel.meta.id} to Sacred Timeline. Add extraction notes in the inspector.`, 3200);
+        showStatus(`Added ${sel.meta.id} to Sacred Timeline. Add extraction notes in the inspector.`, 3200, 'success');
         const bodyEl = document.getElementById('ins-body') as HTMLTextAreaElement | null;
         if (bodyEl && state.selectedNodeId === node.id) {
           bodyEl.focus();
@@ -395,9 +398,9 @@ export function renderDrawer(): void {
           }
           await loadVersionsList(false);
           const safetyId = res?.safety_version?.id ? ` (saved safety snapshot ${res.safety_version.id})` : '';
-          showStatus(`Restored timeline from ${sel.meta.id}${safetyId}.`, 4500);
+          showStatus(`Restored timeline from ${sel.meta.id}${safetyId}.`, 4500, 'success');
         } catch (err: any) {
-          showStatus(`Restore failed: ${err?.message || String(err)}`, 4500);
+          showStatus(`Restore failed: ${err?.message || String(err)}`, 4500, 'danger');
         }
       });
       document.getElementById('btn-ver-delete')?.addEventListener('click', async () => {
@@ -416,9 +419,9 @@ export function renderDrawer(): void {
           state.selectedVersionId = null;
           state.selectedVersionDetail = null;
           await loadVersionsList(true);
-          showStatus(`Deleted version ${sel.meta.id}.`, 2400);
+          showStatus(`Deleted version ${sel.meta.id}.`, 2400, 'success');
         } catch (err: any) {
-          showStatus(`Delete failed: ${err?.message || String(err)}`, 4000);
+          showStatus(`Delete failed: ${err?.message || String(err)}`, 4000, 'danger');
         }
       });
     }
@@ -518,7 +521,7 @@ export function renderDrawer(): void {
         </div>
         <div class="drawer-body">
           <div class="readonly-pill">
-            <strong>${state.workspaceBound ? 'Workspace' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}
+            <strong>${state.workspaceBound ? 'Folder' : 'Mode'}:</strong> ${escapeHtml(state.workspaceInfo.label)}
             ${state.story.folderPath ? `<div class="path-text">${formatPathHtml(state.story.folderPath)}</div>` : ''}
           </div>
           <div class="row" style="gap:6px">
@@ -529,7 +532,7 @@ export function renderDrawer(): void {
             <label>Rename Current Story</label>
             <div class="row">
               <input id="rename-story-title" type="text" value="${escapeHtml(state.story.title)}"/>
-              <button class="btn-primary" id="btn-rename-story" title="Save story name">${icons.check(14)}</button>
+              <button class="btn-primary" id="btn-rename-story" data-kit-tooltip="Save story name" aria-label="Save story name">${icons.check(14)}</button>
             </div>
           </div>
           <div class="section-divider"></div>
@@ -537,7 +540,7 @@ export function renderDrawer(): void {
             <label>New Story</label>
             <div class="row">
               <input id="new-story-title" type="text" placeholder="Story title…"/>
-              <button class="btn-secondary" id="btn-create-story" title="Create new story">${icons.plus(14)}</button>
+              <button class="btn-secondary" id="btn-create-story" data-kit-tooltip="Create new story" aria-label="Create new story">${icons.plus(14)}</button>
             </div>
           </div>
           <div class="field">
@@ -576,9 +579,9 @@ export function renderDrawer(): void {
         const listed = await callTool<any>('app_list_stories', { workspace: state.workspaceDir });
         state.stories = listed.stories || state.stories;
         uiHooks.renderAll();
-        showStatus(`Renamed story to "${next}".`);
+        showStatus(`Renamed story to "${next}".`, 2600, 'success');
       } catch (err: any) {
-        showStatus(`Rename failed: ${err.message}`, 4000);
+        showStatus(`Rename failed: ${err.message}`, 4000, 'danger');
       }
     };
     document.getElementById('btn-rename-story')?.addEventListener('click', () => void doRename());
@@ -601,9 +604,9 @@ export function renderDrawer(): void {
         const res = await callTool<BootstrapPayload>('app_create_story', { title, baseDir: state.workspaceDir });
         state.activeDrawer = 'none';
         uiHooks.applyBootstrap(res);
-        showStatus(`Created "${title}".`);
+        showStatus(`Created "${title}".`, 2600, 'success');
       } catch (err: any) {
-        showStatus(`Create failed: ${err.message}`, 4000);
+        showStatus(`Create failed: ${err.message}`, 4000, 'danger');
       }
     });
     host.querySelectorAll('[data-story-dir]').forEach((el) => {
@@ -614,7 +617,7 @@ export function renderDrawer(): void {
           state.activeDrawer = 'none';
           uiHooks.applyBootstrap(res);
         } catch (err: any) {
-          showStatus(`Open failed: ${err.message}`, 4000);
+          showStatus(`Open failed: ${err.message}`, 4000, 'danger');
         }
       });
     });
@@ -675,7 +678,7 @@ export function renderDrawer(): void {
             </div>
           ` : ''}
           <div class="row-between">
-            <span class="path-text" style="margin-top:0;min-width:0;flex:1" title="${escapeHtml(state.pickerDir)}">${formatPathHtml(state.pickerDir)}</span>
+            <span class="path-text" style="margin-top:0;min-width:0;flex:1" data-kit-tooltip="${escapeHtml(state.pickerDir)}">${formatPathHtml(state.pickerDir)}</span>
             ${state.pickerParent ? `<button class="btn-secondary" id="picker-up" style="padding:3px 7px;font-size:11px;flex-shrink:0">${icons.chevronUp(12)} Up</button>` : ''}
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;max-height:240px;overflow-y:auto">
@@ -732,9 +735,9 @@ export function renderDrawer(): void {
         });
         state.activeDrawer = 'none';
         uiHooks.applyBootstrap(res);
-        showStatus(`Saved story to ${res.savedPath || state.story.folderPath}`, 5000);
+        showStatus(`Saved story to ${res.savedPath || state.story.folderPath}`, 5000, 'success');
       } catch (err: any) {
-        showStatus(`Save failed: ${err.message}`, 5000);
+        showStatus(`Save failed: ${err.message}`, 5000, 'danger');
       }
     });
     document.getElementById('picker-add-url')?.addEventListener('click', () => {
@@ -742,7 +745,7 @@ export function renderDrawer(): void {
       if (!url) return;
       const kind = state.pickerFilter === 'image' ? 'image' : 'video';
       uiHooks.addNodeToCanvas({ kind, title: kind === 'image' ? 'Image Link' : 'Video Link', url });
-      showStatus(`Added ${kind} URL node.`);
+      showStatus(`Added ${kind} URL node.`, 2600, 'success');
     });
     host.querySelectorAll('[data-path]').forEach((el) => {
       el.addEventListener('click', async () => {
@@ -754,9 +757,9 @@ export function renderDrawer(): void {
             const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: p });
             state.activeDrawer = 'none';
             uiHooks.applyBootstrap(res);
-            showStatus(`Opened ${res.story?.title || p}`);
+            showStatus(`Opened ${res.story?.title || p}`, 2600, 'success');
           } catch (err: any) {
-            showStatus(`Open failed: ${err.message}`, 4500);
+            showStatus(`Open failed: ${err.message}`, 4500, 'danger');
           }
           return;
         }
@@ -777,10 +780,10 @@ export function renderDrawer(): void {
               state.activeDrawer = 'inspector';
               uiHooks.persistStory(true);
               uiHooks.renderAll();
-              showStatus(`Attached hero image: ${res.title}`);
+              showStatus(`Attached hero image: ${res.title}`, 2600, 'success');
             }
           } catch (err: any) {
-            showStatus(`Attach hero failed: ${err.message}`, 4500);
+            showStatus(`Attach hero failed: ${err.message}`, 4500, 'danger');
           }
           return;
         }
@@ -798,10 +801,10 @@ export function renderDrawer(): void {
               state.activeDrawer = 'inspector';
               uiHooks.persistStory(true);
               uiHooks.renderAll();
-              showStatus(`Attached ${res.title}.`);
+              showStatus(`Attached ${res.title}.`, 2600, 'success');
             }
           } catch (err: any) {
-            showStatus(`Attach failed: ${err.message}`, 4500);
+            showStatus(`Attach failed: ${err.message}`, 4500, 'danger');
           }
           return;
         }
@@ -816,9 +819,9 @@ export function renderDrawer(): void {
               mimeType: res.mimeType,
               sizeBytes: res.sizeBytes,
             });
-            showStatus(`Attached ${res.title}.`);
+            showStatus(`Attached ${res.title}.`, 2600, 'success');
           } catch (err: any) {
-            showStatus(`Attach failed: ${err.message}`, 4500);
+            showStatus(`Attach failed: ${err.message}`, 4500, 'danger');
           }
         }
       });
@@ -891,11 +894,10 @@ export function renderDrawer(): void {
             ${node.kind === 'voice' ? (() => {
               const isRecThis = state.recorder.recording && state.recordingNodeId === node.id;
               const isRecOther = state.recorder.recording && state.recordingNodeId !== node.id;
-              const micOpts = buildMicOptionsHtml(state.preferences.microphoneId || '');
               return `
                 <div class="voice-recorder-box">
                   <div class="row" style="gap:6px">
-                    <select id="ins-voice-mic" class="input" style="flex:1" ${!state.recorder.available || state.recorder.recording ? 'disabled' : ''}>${micOpts}</select>
+                    <div id="ins-voice-mic-slot" style="flex:1"></div>
                     <button class="icon-btn" id="ins-voice-refresh-mics" data-kit-tooltip="Refresh microphone list" aria-label="Refresh microphone list" ${state.recorder.recording ? 'disabled' : ''}>${icons.refresh(13)}</button>
                   </div>
                   <button class="${isRecThis ? 'btn-danger' : 'btn-voice-record'}" id="ins-voice-record" ${!state.recorder.available || isRecOther ? 'disabled' : ''}>
@@ -979,17 +981,11 @@ export function renderDrawer(): void {
             <div class="inspector-meta-grid">
               <div class="field">
                 <label for="ins-timeline">Timeline Anchor</label>
-                <select id="ins-timeline">
-                  <option value="" ${resolvedTimelineId === '' ? 'selected' : ''}>Floating (unattached)</option>
-                  ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${resolvedTimelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
-                </select>
+                <div id="ins-timeline-slot"></div>
               </div>
               <div class="field">
                 <label for="ins-cluster">Cluster</label>
-                <select id="ins-cluster">
-                  <option value="" ${resolvedClusterId === '' ? 'selected' : ''}>None</option>
-                  ${state.story.clusters.map((cl) => `<option value="${escapeHtml(cl.id)}" ${resolvedClusterId === cl.id ? 'selected' : ''}>${escapeHtml(cl.title)}</option>`).join('')}
-                </select>
+                <div id="ins-cluster-slot"></div>
               </div>
             </div>
             ${node.assetRelPath ? `<div class="path-text">Asset: ${formatPathHtml(node.assetRelPath)}</div>` : ''}
@@ -1015,17 +1011,68 @@ export function renderDrawer(): void {
         </div>
       `;
 
-      // Explicitly enforce exact <select> values after mount.
-      const timelineSel = document.getElementById('ins-timeline') as HTMLSelectElement | null;
-      if (timelineSel) timelineSel.value = resolvedTimelineId;
-      const clusterSel = document.getElementById('ins-cluster') as HTMLSelectElement | null;
-      if (clusterSel) clusterSel.value = resolvedClusterId;
-
       const syncDirtyBtn = () => {
         const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
         if (!saveBtn || isDraftNew) return;
         saveBtn.disabled = !isInspectorNodeDirty(node);
       };
+
+      // Mount bounded typeable comboboxes for Timeline Anchor, Cluster, and Voice Microphone.
+      document.getElementById('ins-timeline-slot')?.appendChild(
+        createFilterCombobox({
+          id: 'ins-timeline',
+          ariaLabel: 'Timeline Anchor',
+          options: buildTimelineOptionsList({ floatingFirst: true }),
+          value: resolvedTimelineId,
+          onChange: (val) => {
+            node.timelineId = val;
+            state.inspectorConfirmClose = false;
+            if (isDraftNew) {
+              state.draftNewNodeDirty = true;
+              uiHooks.renderCanvasOnly();
+              return;
+            }
+            uiHooks.renderCanvasOnly();
+            syncDirtyBtn();
+          },
+        }).element,
+      );
+      document.getElementById('ins-cluster-slot')?.appendChild(
+        createFilterCombobox({
+          id: 'ins-cluster',
+          ariaLabel: 'Cluster',
+          options: buildClusterOptionsList(),
+          value: resolvedClusterId,
+          onChange: (val) => {
+            node.clusterId = val;
+            state.inspectorConfirmClose = false;
+            if (isDraftNew) {
+              state.draftNewNodeDirty = true;
+              uiHooks.renderCanvasOnly();
+              return;
+            }
+            uiHooks.renderCanvasOnly();
+            syncDirtyBtn();
+          },
+        }).element,
+      );
+      if (node.kind === 'voice') {
+        document.getElementById('ins-voice-mic-slot')?.appendChild(
+          createFilterCombobox({
+            id: 'ins-voice-mic',
+            ariaLabel: 'Input Microphone',
+            options: buildMicOptionsList(state.preferences.microphoneId || ''),
+            value: state.preferences.microphoneId || '',
+            disabled: !state.recorder.available || state.recorder.recording,
+            onChange: (val) => {
+              state.preferences.microphoneId = val;
+              void callTool('app_save_preferences', { preferences: state.preferences });
+              const chosen = (state.recorder.devices || []).find((d) => d.id === state.preferences.microphoneId);
+              showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000, 'success');
+            },
+          }).element,
+        );
+      }
 
       document.getElementById('drawer-close')?.addEventListener('click', () => {
         requestCloseInspector();
@@ -1083,7 +1130,7 @@ export function renderDrawer(): void {
           state.inspectorOrigNode = null;
           state.inspectorConfirmClose = false;
           uiHooks.renderAll();
-          showStatus(`Saved "${node.title}".`, 1800);
+          showStatus(`Saved "${node.title}".`, 1800, 'success');
         });
       }
       document.getElementById('ins-approve')?.addEventListener('click', () => {
@@ -1091,7 +1138,7 @@ export function renderDrawer(): void {
         node.tags = (node.tags || []).filter((t) => t !== 'unreviewed');
         uiHooks.persistStory(true);
         uiHooks.renderAll();
-        showStatus('Marked finding as reviewed.');
+        showStatus('Marked finding as reviewed.', 2600, 'success');
       });
       const deleteNode = () => {
         pushUndo();
@@ -1123,20 +1170,14 @@ export function renderDrawer(): void {
       document.getElementById('ins-run-illustrate')?.addEventListener('click', () => void triggerIllustrateForNode(node));
       document.getElementById('ins-attach-ill-img')?.addEventListener('click', () => void uiHooks.openDirectoryPicker('node-image', state.workspaceDir, 'image', node.id));
       document.getElementById('ins-voice-record')?.addEventListener('click', () => void uiHooks.toggleRecordingForNode(node.id));
-      document.getElementById('ins-voice-mic')?.addEventListener('change', (e) => {
-        state.preferences.microphoneId = (e.target as HTMLSelectElement).value;
-        void callTool('app_save_preferences', { preferences: state.preferences });
-        const chosen = (state.recorder.devices || []).find((d) => d.id === state.preferences.microphoneId);
-        showStatus(`Microphone set to ${chosen ? chosen.name : 'System Default'}.`, 2000);
-      });
       document.getElementById('ins-voice-refresh-mics')?.addEventListener('click', async () => {
         try {
           const st = await callTool<{ recorder: RecorderStatus }>('app_record_status', {});
           state.recorder = st.recorder;
           renderDrawer();
-          showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800);
+          showStatus(`Found ${(state.recorder.devices || []).length} microphone(s).`, 1800, 'info');
         } catch (err: any) {
-          showStatus(`Could not refresh microphones: ${err.message}`, 3000);
+          showStatus(`Could not refresh microphones: ${err.message}`, 3000, 'danger');
         }
       });
       document.getElementById('ins-title')?.addEventListener('input', (e) => {
@@ -1216,28 +1257,6 @@ export function renderDrawer(): void {
         uiHooks.renderCanvasOnly();
         syncDirtyBtn();
       });
-      document.getElementById('ins-timeline')?.addEventListener('change', (e) => {
-        node.timelineId = (e.target as HTMLSelectElement).value;
-        state.inspectorConfirmClose = false;
-        if (isDraftNew) {
-          state.draftNewNodeDirty = true;
-          uiHooks.renderCanvasOnly();
-          return;
-        }
-        uiHooks.renderCanvasOnly();
-        syncDirtyBtn();
-      });
-      document.getElementById('ins-cluster')?.addEventListener('change', (e) => {
-        node.clusterId = (e.target as HTMLSelectElement).value;
-        state.inspectorConfirmClose = false;
-        if (isDraftNew) {
-          state.draftNewNodeDirty = true;
-          uiHooks.renderCanvasOnly();
-          return;
-        }
-        uiHooks.renderCanvasOnly();
-        syncDirtyBtn();
-      });
       return;
     }
 
@@ -1271,10 +1290,7 @@ export function renderDrawer(): void {
             </div>
             <div class="field">
               <label>Timeline Anchor</label>
-              <select id="cl-edit-timeline">
-                <option value="">Floating (unattached)</option>
-                ${state.story.timelines.map((tl) => `<option value="${escapeHtml(tl.id)}" ${cl.timelineId === tl.id ? 'selected' : ''}>${escapeHtml(tl.title)}</option>`).join('')}
-              </select>
+              <div id="cl-edit-timeline-slot"></div>
             </div>
             ${cl.timelineId ? `
               <div class="field">
@@ -1301,18 +1317,26 @@ export function renderDrawer(): void {
         uiHooks.renderCanvasOnly();
         uiHooks.persistStory(true);
       });
-      document.getElementById('cl-edit-timeline')?.addEventListener('change', (e) => {
-        pushUndo();
-        cl.timelineId = (e.target as HTMLSelectElement).value;
-        if (cl.timelineId && cl.timelineT == null) {
-          const members = state.story.nodes.filter((n) => n.clusterId === cl.id);
-          const sw = spineWidth(state.story);
-          const avgX = members.length > 0 ? members.reduce((acc, n) => acc + n.x, 0) / members.length : SPINE_X0 + sw / 2;
-          cl.timelineT = Math.max(0, Math.min(100, ((avgX - SPINE_X0) / sw) * 100));
-        }
-        uiHooks.persistStory(true);
-        uiHooks.renderAll();
-      });
+      document.getElementById('cl-edit-timeline-slot')?.appendChild(
+        createFilterCombobox({
+          id: 'cl-edit-timeline',
+          ariaLabel: 'Timeline Anchor',
+          options: buildTimelineOptionsList({ floatingFirst: true }),
+          value: cl.timelineId || '',
+          onChange: (val) => {
+            pushUndo();
+            cl.timelineId = val;
+            if (cl.timelineId && cl.timelineT == null) {
+              const members = state.story.nodes.filter((n) => n.clusterId === cl.id);
+              const sw = spineWidth(state.story);
+              const avgX = members.length > 0 ? members.reduce((acc, n) => acc + n.x, 0) / members.length : SPINE_X0 + sw / 2;
+              cl.timelineT = Math.max(0, Math.min(100, ((avgX - SPINE_X0) / sw) * 100));
+            }
+            uiHooks.persistStory(true);
+            uiHooks.renderAll();
+          },
+        }).element,
+      );
       document.getElementById('cl-edit-t')?.addEventListener('input', (e) => {
         cl.timelineT = Number((e.target as HTMLInputElement).value);
         uiHooks.renderCanvasOnly();
@@ -1445,9 +1469,9 @@ export function renderDrawer(): void {
               <div class="field">
                 <label>Timeline Length (${Math.round(spineWidth(state.story))} px)</label>
                 <div class="row">
-                  <button class="btn-secondary" id="tl-shorten" title="Shorten timeline by 360px">- Shorten</button>
+                  <button class="btn-secondary" id="tl-shorten" data-kit-tooltip="Shorten timeline by 360px">- Shorten</button>
                   <input id="tl-length" type="range" min="600" max="4800" step="60" value="${Math.round(spineWidth(state.story))}" style="flex:1"/>
-                  <button class="btn-secondary" id="tl-extend" title="Extend timeline by 360px">+ Extend</button>
+                  <button class="btn-secondary" id="tl-extend" data-kit-tooltip="Extend timeline by 360px">+ Extend</button>
                 </div>
               </div>
             ` : ''}
@@ -1461,8 +1485,8 @@ export function renderDrawer(): void {
               <textarea id="tl-hero-prompt" rows="2" placeholder="Optional Nano Banana 3 visual prompt for the ${escapeHtml(coverRole.toLowerCase())}…">${escapeHtml(tl.heroPrompt || '')}</textarea>
               <div class="row">
                 <button class="btn-primary" id="tl-hero-generate" style="flex:1">${icons.illustrate(14)}<span>${tl.heroRelPath ? 'Regenerate Image' : 'Generate Image'}</span></button>
-                <button class="btn-secondary" id="tl-hero-attach" title="Attach an existing local image">${icons.image(14)}<span>Attach</span></button>
-                ${tl.heroRelPath ? `<button class="btn-danger" id="tl-hero-clear" title="Remove cover image" style="padding:6px 8px">${icons.trash(13)}</button>` : ''}
+                <button class="btn-secondary" id="tl-hero-attach" data-kit-tooltip="Attach an existing local image">${icons.image(14)}<span>Attach</span></button>
+                ${tl.heroRelPath ? `<button class="btn-danger" id="tl-hero-clear" data-kit-tooltip="Remove cover image" aria-label="Remove cover image" style="padding:6px 8px">${icons.trash(13)}</button>` : ''}
               </div>
               ${tl.heroRelPath ? `<div style="font-size:11px;color:var(--ui-text-muted);word-break:break-all">Asset: ${escapeHtml(tl.heroRelPath)}</div>` : ''}
             </div>
