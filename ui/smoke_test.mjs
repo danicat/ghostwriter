@@ -61,3 +61,103 @@ test('Ghostwriter UI source has zero native title= tooltips, zero legacy bind im
     'handleDockAttach must support grouped resource_link for scratch sessions',
   );
 });
+
+test('createFilterCombobox keyboard navigation preserves all options across ArrowDown/ArrowUp and selects on Enter', async () => {
+  const { createFilterCombobox } = await import('./src/combobox.ts');
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      id: '',
+      type: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      autocomplete: '',
+      placeholder: '',
+      textContent: '',
+      children: [],
+      classList: {
+        add: (c) => classes.add(c),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+        return true;
+      },
+      select() {},
+      scrollIntoView() {},
+      set innerHTML(_v) {
+        this.children = [];
+      },
+    };
+    return el;
+  };
+
+  const prevDocument = globalThis.document;
+  const prevEvent = globalThis.Event;
+  globalThis.document = { createElement: makeEl };
+  globalThis.Event = class {
+    constructor(type) {
+      this.type = type;
+    }
+  };
+  try {
+    let selected = '';
+    const cb = createFilterCombobox({
+      id: 'test-cb',
+      value: 'a',
+      options: [
+        { value: 'a', label: 'Alpha' },
+        { value: 'b', label: 'Beta' },
+        { value: 'c', label: 'Gamma' },
+      ],
+      onChange: (v) => { selected = v; },
+    });
+    const menu = cb.element.children[2];
+    const keyEvent = (key) => ({ type: 'keydown', key, preventDefault() {}, stopPropagation() {} });
+
+    // Focus opens menu with all 3 options even though textInput.value === 'Alpha'
+    cb.textInput.dispatchEvent({ type: 'focus' });
+    assert.equal(menu.children.length, 3);
+
+    // ArrowDown twice moves highlight to Beta without collapsing to Alpha
+    cb.textInput.dispatchEvent(keyEvent('ArrowDown'));
+    assert.equal(menu.children.length, 3);
+    assert.ok(menu.children[0].classList.contains('highlighted'));
+
+    cb.textInput.dispatchEvent(keyEvent('ArrowDown'));
+    assert.equal(menu.children.length, 3);
+    assert.ok(menu.children[1].classList.contains('highlighted'));
+
+    // ArrowUp moves back to Alpha without collapsing
+    cb.textInput.dispatchEvent(keyEvent('ArrowUp'));
+    assert.equal(menu.children.length, 3);
+    assert.ok(menu.children[0].classList.contains('highlighted'));
+
+    // ArrowDown x2 -> Gamma, Enter selects Gamma
+    cb.textInput.dispatchEvent(keyEvent('ArrowDown'));
+    cb.textInput.dispatchEvent(keyEvent('ArrowDown'));
+    cb.textInput.dispatchEvent(keyEvent('Enter'));
+    assert.equal(cb.valueInput.value, 'c');
+    assert.equal(cb.textInput.value, 'Gamma');
+    assert.equal(selected, 'c');
+    assert.equal(menu.hidden, true);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.Event = prevEvent;
+  }
+});

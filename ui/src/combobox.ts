@@ -33,9 +33,6 @@ export interface ComboboxHandle {
   readonly element: HTMLElement;
   readonly valueInput: HTMLInputElement;
   readonly textInput: HTMLInputElement;
-  getValue: () => string;
-  setValue: (value: string) => void;
-  setOptions: (options: ComboboxOption[], nextValue?: string) => void;
 }
 
 /**
@@ -43,10 +40,11 @@ export interface ComboboxHandle {
  * Used for unbounded or >5-option lists per cat-verse-design §2.11.
  */
 export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
-  let currentOptions = [...opts.options];
+  const currentOptions = [...opts.options];
   let currentValue = opts.value;
   let open = false;
   let activeIndex = -1;
+  let filterQuery = '';
 
   const root = document.createElement('div');
   root.className = 'gw-combobox';
@@ -83,8 +81,8 @@ export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
 
   textInput.value = labelFor(currentValue);
 
-  const getFiltered = (query: string): ComboboxOption[] => {
-    const q = query.trim().toLowerCase();
+  const getFiltered = (): ComboboxOption[] => {
+    const q = filterQuery.trim().toLowerCase();
     if (!q) return currentOptions;
     return currentOptions.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q));
   };
@@ -92,6 +90,7 @@ export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
   const closeMenu = (restoreLabel = true): void => {
     open = false;
     activeIndex = -1;
+    filterQuery = '';
     menu.hidden = true;
     textInput.setAttribute('aria-expanded', 'false');
     if (restoreLabel) {
@@ -111,10 +110,11 @@ export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
     }
   };
 
-  const renderMenu = (query: string): void => {
-    const items = getFiltered(query);
+  const renderMenu = (): void => {
+    const items = getFiltered();
     menu.innerHTML = '';
     if (items.length === 0) {
+      activeIndex = -1;
       const empty = document.createElement('div');
       empty.className = 'gw-combobox-empty';
       empty.textContent = 'No matching options';
@@ -137,54 +137,63 @@ export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
         selectOption(opt);
       });
       menu.appendChild(btn);
+      if (idx === activeIndex) {
+        btn.scrollIntoView?.({ block: 'nearest' });
+      }
     });
   };
 
-  const openMenu = (showAll = false): void => {
+  const openMenu = (initialIndex = -1): void => {
     if (textInput.disabled) return;
     open = true;
+    filterQuery = '';
     menu.hidden = false;
     textInput.setAttribute('aria-expanded', 'true');
-    activeIndex = -1;
-    renderMenu(showAll ? '' : textInput.value);
+    activeIndex = initialIndex;
+    renderMenu();
   };
 
   textInput.addEventListener('focus', () => {
     textInput.select();
-    openMenu(true);
+    openMenu();
   });
 
   textInput.addEventListener('click', () => {
-    if (!open) openMenu(true);
+    if (!open) openMenu();
   });
 
   textInput.addEventListener('input', () => {
-    if (!open) open = true;
+    filterQuery = textInput.value;
+    open = true;
     menu.hidden = false;
     textInput.setAttribute('aria-expanded', 'true');
     activeIndex = 0;
-    renderMenu(textInput.value);
+    renderMenu();
   });
 
   textInput.addEventListener('keydown', (ev) => {
-    const items = getFiltered(textInput.value === labelFor(currentValue) && activeIndex < 0 ? '' : textInput.value);
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
       if (!open) {
-        openMenu(true);
-        activeIndex = 0;
-      } else {
-        activeIndex = Math.min(items.length - 1, activeIndex + 1);
+        openMenu(currentOptions.length > 0 ? 0 : -1);
+        return;
       }
-      renderMenu(textInput.value === labelFor(currentValue) && activeIndex === 0 ? '' : textInput.value);
+      const items = getFiltered();
+      if (items.length > 0) {
+        activeIndex = Math.min(items.length - 1, activeIndex + 1);
+        renderMenu();
+      }
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
-      if (open) {
-        activeIndex = Math.max(0, activeIndex - 1);
-        renderMenu(textInput.value);
+      if (!open) return;
+      const items = getFiltered();
+      if (items.length > 0) {
+        activeIndex = activeIndex <= 0 ? 0 : activeIndex - 1;
+        renderMenu();
       }
     } else if (ev.key === 'Enter' && open) {
       ev.preventDefault();
+      const items = getFiltered();
       const target = items[activeIndex >= 0 ? activeIndex : 0];
       if (target) selectOption(target);
       else closeMenu(true);
@@ -203,20 +212,5 @@ export function createFilterCombobox(opts: ComboboxOptions): ComboboxHandle {
     element: root,
     valueInput,
     textInput,
-    getValue: () => currentValue,
-    setValue: (val: string) => {
-      currentValue = val;
-      valueInput.value = val;
-      textInput.value = labelFor(val);
-    },
-    setOptions: (nextOptions: ComboboxOption[], nextValue?: string) => {
-      currentOptions = [...nextOptions];
-      if (nextValue !== undefined) {
-        currentValue = nextValue;
-        valueInput.value = nextValue;
-      }
-      textInput.value = labelFor(currentValue);
-      if (open) renderMenu('');
-    },
   };
 }

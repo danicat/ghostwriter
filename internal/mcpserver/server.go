@@ -1930,31 +1930,14 @@ func (s *Server) registerAppTools() {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in selectFolderInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
-		target := strings.TrimSpace(in.Path)
-		homeDir, err := os.UserHomeDir()
+		resolved, err := story.ResolveHomeDir(in.Path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("resolve home directory: %w", err)
-		}
-		if target == "" || target == "~" {
-			target = homeDir
-		} else if strings.HasPrefix(target, "~/") || strings.HasPrefix(target, `~\`) {
-			target = filepath.Join(homeDir, target[2:])
-		}
-		resolved, err := story.ResolveModeStoryRead("", target)
-		if err != nil {
-			return nil, nil, fmt.Errorf("folder must be inside your home directory: %w", err)
+			return nil, nil, err
 		}
 		if s.scratch != nil {
 			if err := mcpui.ValidateWorkspacePath(resolved, s.scratch.BaseDir()); err != nil {
 				return nil, nil, err
 			}
-		}
-		info, err := os.Stat(resolved)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cannot access folder %q: %w", resolved, err)
-		}
-		if !info.IsDir() {
-			return nil, nil, fmt.Errorf("%q is a file, not a folder", resolved)
 		}
 		st, ws, err := s.resolveOrCreateActiveStory("", resolved)
 		if err != nil {
@@ -2432,8 +2415,9 @@ func (s *Server) registerAppTools() {
 		s.storyMu.Unlock()
 		prefs, snap := s.effectivePreferences(wsRoot)
 		return mcpui.StructuredResult[any]("Loaded settings.", map[string]any{
-			"settings":    snap,
-			"preferences": prefs,
+			"settings":       snap,
+			"preferences":    prefs,
+			"settingsDigest": settingsDigest(prefs, snap),
 		})
 	})
 
@@ -2461,10 +2445,11 @@ func (s *Server) registerAppTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		prefs, _ := s.effectivePreferences(wsRoot)
+		prefs, effectiveSnap := s.effectivePreferences(wsRoot)
 		return mcpui.StructuredResult[any]("Settings saved.", map[string]any{
-			"settings":    snap,
-			"preferences": prefs,
+			"settings":       snap,
+			"preferences":    prefs,
+			"settingsDigest": settingsDigest(prefs, effectiveSnap),
 		})
 	})
 
@@ -2493,10 +2478,11 @@ func (s *Server) registerAppTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		prefs, _ := s.effectivePreferences(wsRoot)
+		prefs, effectiveSnap := s.effectivePreferences(wsRoot)
 		return mcpui.StructuredResult[any]("Workspace settings reset.", map[string]any{
-			"settings":    snap,
-			"preferences": prefs,
+			"settings":       snap,
+			"preferences":    prefs,
+			"settingsDigest": settingsDigest(prefs, effectiveSnap),
 		})
 	})
 
@@ -2520,10 +2506,11 @@ func (s *Server) registerAppTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		prefs, _ := s.effectivePreferences(wsRoot)
+		prefs, effectiveSnap := s.effectivePreferences(wsRoot)
 		return mcpui.StructuredResult[any]("Preferences saved.", map[string]any{
-			"preferences": prefs,
-			"settings":    snap,
+			"preferences":    prefs,
+			"settings":       snap,
+			"settingsDigest": settingsDigest(prefs, effectiveSnap),
 		})
 	})
 }

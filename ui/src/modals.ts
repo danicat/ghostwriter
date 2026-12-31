@@ -92,44 +92,7 @@ function folderStateFromState(): FolderState | null {
   };
 }
 
-function ensureFolderBrowserDialog(): FilePickerDialogHandle {
-  if (state.folderBrowserDialog) return state.folderBrowserDialog;
-  state.folderBrowserDialog = createFilePickerDialog({
-    mode: 'folder',
-    title: 'Select Project Folder',
-    workspaceBound: false,
-    modalStack: getDefaultModalStack(),
-    autoCloseOnConfirm: true,
-    listDirectory: async (dirPath) => {
-      const res = await callTool<{ dir: string; parent: string; entries: DirEntry[] }>('app_browse_dir', {
-        dir: dirPath || state.workspaceDir || state.homeDir || '',
-        scope: 'home',
-      });
-      const entries: FilePickerEntry[] = (res.entries || [])
-        .filter((e) => e.isDir)
-        .map((e) => ({
-          name: e.name,
-          path: e.path,
-          kind: 'directory',
-          size: e.size,
-        }));
-      return {
-        currentDir: res.dir,
-        parentDir: res.parent || null,
-        rootLabel: 'Home ($HOME)',
-        entries,
-      };
-    },
-    onConfirm: async (targetPath, meta) => {
-      const pickedDir = targetPath || meta.dir;
-      const res = await callTool<BootstrapPayload>('app_select_folder', { path: pickedDir });
-      uiHooks.applyBootstrap(res);
-      showStatus(`Opened folder ${state.workspaceInfo.label}.`, 2600, 'success');
-      return { savedPath: state.workspaceDir || pickedDir };
-    },
-  });
-  return state.folderBrowserDialog;
-}
+let activeFilePickerMode: FilePickerMode = 'open';
 
 export function ensureFolderSwitcher(): FolderSwitcherHandle {
   if (state.folderSwitcher) return state.folderSwitcher;
@@ -146,13 +109,7 @@ export function ensureFolderSwitcher(): FolderSwitcherHandle {
       return folderStateFromState() || { path: folderPath, homeDir: state.homeDir || undefined };
     },
     onBrowse: async () => {
-      dismissKitTooltips();
-      const dlg = ensureFolderBrowserDialog();
-      await dlg.open({
-        mode: 'folder',
-        initialDir: state.workspaceDir || state.homeDir || null,
-        title: 'Select Project Folder',
-      });
+      await openKitFilePicker('folder');
       return null;
     },
   });
@@ -182,25 +139,36 @@ export function ensureFilePickerDialog(): FilePickerDialogHandle {
     modalStack: getDefaultModalStack(),
     autoCloseOnConfirm: true,
     listDirectory: async (dirPath) => {
+      const isFolderMode = activeFilePickerMode === 'folder';
       const res = await callTool<{ dir: string; parent: string; entries: DirEntry[] }>('app_browse_dir', {
-        dir: dirPath || state.workspaceDir || '',
+        dir: dirPath || state.workspaceDir || (isFolderMode ? state.homeDir : '') || '',
+        ...(isFolderMode ? { scope: 'home' } : {}),
       });
       const entries: FilePickerEntry[] = (res.entries || [])
         .filter((e) => e.isDir)
         .map((e) => ({
           name: e.name,
           path: e.path,
-          kind: e.isStory ? 'file' : 'directory',
+          kind: !isFolderMode && e.isStory ? 'file' : 'directory',
           size: e.size,
         }));
       return {
         currentDir: res.dir,
         parentDir: res.parent || null,
-        rootLabel: state.workspaceBound ? (state.workspaceInfo.label || 'Workspace') : 'Home ($HOME)',
+        rootLabel: isFolderMode
+          ? 'Home ($HOME)'
+          : (state.workspaceBound ? (state.workspaceInfo.label || 'Workspace') : 'Home ($HOME)'),
         entries,
       };
     },
     onConfirm: async (targetPath, meta) => {
+      if (meta.mode === 'folder') {
+        const pickedDir = targetPath || meta.dir;
+        const res = await callTool<BootstrapPayload>('app_select_folder', { path: pickedDir });
+        uiHooks.applyBootstrap(res);
+        showStatus(`Opened folder ${state.workspaceInfo.label}.`, 2600, 'success');
+        return { savedPath: state.workspaceDir || pickedDir };
+      }
       if (meta.mode === 'open') {
         const res = await callTool<BootstrapPayload>('app_load_story', { storyDir: targetPath });
         state.activeDrawer = 'none';
@@ -228,7 +196,17 @@ export function ensureFilePickerDialog(): FilePickerDialogHandle {
 
 export async function openKitFilePicker(mode: FilePickerMode): Promise<void> {
   dismissKitTooltips();
+  activeFilePickerMode = mode;
   const dlg = ensureFilePickerDialog();
+  if (mode === 'folder') {
+    dlg.setWorkspaceBound(false, 'Home ($HOME)');
+    await dlg.open({
+      mode: 'folder',
+      initialDir: state.workspaceDir || state.homeDir || null,
+      title: 'Select Project Folder',
+    });
+    return;
+  }
   dlg.setWorkspaceBound(state.workspaceBound, state.workspaceInfo.label || state.workspaceDir || undefined);
   const slug = (state.story.slug || 'story').replace(/[^a-z0-9-_]+/gi, '-');
   await dlg.open({
@@ -661,7 +639,7 @@ async function commitPendingSettings(): Promise<void> {
   const scope = dlg.getScope();
   if (!hasPendingSettingsDraft()) return;
   const patch = { ...pendingDraft };
-  const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_save_settings', {
+  const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences; settingsDigest?: string }>('app_save_settings', {
     scope,
     workspace: state.workspaceDir || '',
     patch,
@@ -672,6 +650,7 @@ async function commitPendingSettings(): Promise<void> {
   } else {
     state.preferences = { ...state.preferences, ...patch };
   }
+  state.settingsDigest = res?.settingsDigest ?? '';
   clearPendingSettingsDraft();
   applyCommittedPreferences(true);
   showStatus('Settings saved.', 2000, 'success');
@@ -721,12 +700,13 @@ export async function refreshSettingsAndRecorder(): Promise<void> {
   try {
     const [recRes, setRes] = await Promise.all([
       callTool<{ recorder: RecorderStatus }>('app_record_status', {}).catch(() => null),
-      callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_get_settings', {
+      callTool<{ settings: SettingsSnapshot | null; preferences: Preferences; settingsDigest?: string }>('app_get_settings', {
         workspace: state.workspaceDir || '',
       }).catch(() => null),
     ]);
     if (recRes?.recorder) state.recorder = recRes.recorder;
     if (setRes?.settings) state.settingsSnapshot = setRes.settings;
+    if (setRes?.settingsDigest !== undefined) state.settingsDigest = setRes.settingsDigest || '';
     if (setRes?.preferences) {
       state.preferences = setRes.preferences;
       applyCommittedPreferences(!hasPendingThemePreview());
@@ -762,7 +742,7 @@ function isKeyOverridden(key: string): boolean {
 
 async function resetWorkspaceSetting(key?: string): Promise<void> {
   try {
-    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences }>('app_reset_settings', {
+    const res = await callTool<{ settings: SettingsSnapshot | null; preferences: Preferences; settingsDigest?: string }>('app_reset_settings', {
       workspace: state.workspaceDir || '',
       key: key || '',
     });
@@ -776,6 +756,7 @@ async function resetWorkspaceSetting(key?: string): Promise<void> {
     if (res?.preferences) {
       state.preferences = res.preferences;
     }
+    state.settingsDigest = res?.settingsDigest ?? '';
     if (!key || key === 'theme') {
       dlg.revertThemePreview();
     }

@@ -187,7 +187,6 @@ export const state = {
   toastRegion: null as ToastRegionHandle | null,
   kitTooltips: null as KitTooltipsHandle | null,
   folderSwitcher: null as FolderSwitcherHandle | null,
-  folderBrowserDialog: null as FilePickerDialogHandle | null,
   zone1FileActions: null as Zone1FileActionsHandle | null,
   filePickerDialog: null as FilePickerDialogHandle | null,
   responsiveToolbar: null as ResponsiveToolbarHandle | null,
@@ -199,7 +198,7 @@ export interface UIHooks {
   renderAll: () => void;
   renderDrawer: () => void;
   renderCanvasOnly: () => void;
-  persistStory: (immediate?: boolean, opts?: { replace?: boolean }) => void;
+  persistStory: (immediate?: boolean, opts?: { replace?: boolean }) => Promise<void>;
   addNodeToCanvas: (partial: Partial<StoryNode>, openInspector?: boolean) => StoryNode;
   openDirectoryPicker: (mode: PickerMode, startDir?: string, filter?: PickerFilter, targetId?: string, returnDrawer?: DrawerKind) => Promise<void>;
   openKitFilePicker: (mode: FilePickerMode) => Promise<void>;
@@ -217,7 +216,7 @@ export const uiHooks: UIHooks = {
   renderAll: () => {},
   renderDrawer: () => {},
   renderCanvasOnly: () => {},
-  persistStory: () => {},
+  persistStory: async () => {},
   addNodeToCanvas: () => { throw new Error('addNodeToCanvas not wired'); },
   openDirectoryPicker: async () => {},
   openKitFilePicker: async () => {},
@@ -349,15 +348,6 @@ export function buildMicOptionsList(savedMicId: string): Array<{ value: string; 
   ];
 }
 
-export function buildMicOptionsHtml(savedMicId: string): string {
-  const devices = state.recorder.devices || [];
-  const defaultDev = devices.find((d) => d.isDefault);
-  const effectiveSaved = savedMicId && defaultDev && savedMicId === defaultDev.id ? '' : savedMicId;
-  return buildMicOptionsList(savedMicId)
-    .map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === effectiveSaved ? 'selected' : ''}>${escapeHtml(o.label)}</option>`)
-    .join('');
-}
-
 export function buildTimelineOptionsList(opts?: { includeFloating?: boolean; floatingFirst?: boolean }): Array<{ value: string; label: string }> {
   const includeFloating = opts?.includeFloating ?? true;
   const floatingFirst = opts?.floatingFirst ?? false;
@@ -438,8 +428,8 @@ export function matchesPickerFilter(ent: DirEntry): boolean {
   if (ent.isDir) return true;
   if (state.pickerFilter === 'all') return true;
   const ext = ent.name.toLowerCase().split('.').pop() || '';
-  if (state.pickerFilter === 'image') return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
-  if (state.pickerFilter === 'video') return ['mp4', 'mov', 'webm', 'm4v', 'mkv'].includes(ext);
+  if (state.pickerFilter === 'image') return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'].includes(ext);
+  if (state.pickerFilter === 'video') return ['mp4', 'mov', 'webm', 'm4v', 'mkv', 'avi'].includes(ext);
   return true;
 }
 

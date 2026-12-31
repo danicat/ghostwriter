@@ -86,10 +86,15 @@ import {
 } from './modals';
 import { loadPreviewForRelPath, loadVersionsList, renderDrawer, requestCloseInspector } from './drawers';
 
-function persistStory(immediate = false, opts?: { replace?: boolean }): void {
-  if (!state.story.folderPath) return;
+let activeSavePromise: Promise<void> | null = null;
+
+function persistStory(immediate = false, opts?: { replace?: boolean }): Promise<void> {
+  if (!state.story.folderPath) return Promise.resolve();
   const run = async () => {
     state.saveDebounce = null;
+    if (activeSavePromise) {
+      await activeSavePromise;
+    }
     state.saveInFlight = true;
     const delNodes = Array.from(state.deletedNodeIds);
     const delEdges = Array.from(state.deletedEdgeIds);
@@ -131,12 +136,26 @@ function persistStory(immediate = false, opts?: { replace?: boolean }): void {
       state.saveInFlight = false;
     }
   };
-  if (state.saveDebounce) window.clearTimeout(state.saveDebounce);
-  if (immediate) {
-    void run();
-  } else {
-    state.saveDebounce = window.setTimeout(run, 220);
+  if (state.saveDebounce) {
+    window.clearTimeout(state.saveDebounce);
+    state.saveDebounce = null;
   }
+  if (immediate) {
+    const p = run().finally(() => {
+      if (activeSavePromise === p) activeSavePromise = null;
+    });
+    activeSavePromise = p;
+    return p;
+  }
+  return new Promise<void>((resolve) => {
+    state.saveDebounce = window.setTimeout(() => {
+      const p = run().finally(() => {
+        if (activeSavePromise === p) activeSavePromise = null;
+        resolve();
+      });
+      activeSavePromise = p;
+    }, 220);
+  });
 }
 
 function performUndo(): void {
@@ -820,14 +839,6 @@ async function openDirectoryPicker(
   } catch (err: any) {
     showStatus(`Browse failed: ${err.message}`, 4000, 'danger');
   }
-}
-
-function matchesPickerFilter(ent: DirEntry): boolean {
-  if (ent.isDir || state.pickerFilter === 'all') return true;
-  const lower = ent.name.toLowerCase();
-  if (state.pickerFilter === 'image') return /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/.test(lower);
-  if (state.pickerFilter === 'video') return /\.(mp4|mov|webm|mkv|m4v|avi)$/.test(lower);
-  return true;
 }
 
 async function importDroppedFiles(files: FileList): Promise<void> {

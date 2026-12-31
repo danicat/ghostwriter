@@ -184,4 +184,27 @@ func TestValidateWriteAndModePathSecurity(t *testing.T) {
 	if _, err := ResolveModeStoryWrite("", filepath.Join(pluginRoot, "tamper.json")); err == nil {
 		t.Fatalf("expected unbound write inside PLUGIN_ROOT to be rejected")
 	}
+
+	// 4. ResolveHomeDir: existing directories strictly under $HOME.
+	canonHome := CanonicalPath(fakeHome)
+	canonWS := CanonicalPath(wsDir)
+	if got, err := ResolveHomeDir(""); err != nil || got != canonHome {
+		t.Fatalf("ResolveHomeDir(\"\") = (%q, %v), want (%q, nil)", got, err, canonHome)
+	}
+	if got, err := ResolveHomeDir("~"); err != nil || got != canonHome {
+		t.Fatalf("ResolveHomeDir(\"~\") = (%q, %v), want (%q, nil)", got, err, canonHome)
+	}
+	if got, err := ResolveHomeDir(wsDir); err != nil || got != canonWS {
+		t.Fatalf("ResolveHomeDir(wsDir) = (%q, %v), want (%q, nil)", got, err, canonWS)
+	}
+	fileInHome := filepath.Join(fakeHome, "not-a-dir.txt")
+	if err := os.WriteFile(fileInHome, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveHomeDir(fileInHome); err == nil {
+		t.Fatalf("expected ResolveHomeDir to reject regular file")
+	}
+	if _, err := ResolveHomeDir(outside); err == nil {
+		t.Fatalf("expected ResolveHomeDir to reject directory outside $HOME")
+	}
 }

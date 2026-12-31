@@ -71,26 +71,6 @@ export function refreshHostCapabilities(): void {
   state.hostCanOpenLinks = Boolean(caps?.openLinks);
 }
 
-async function flushStoryBeforeHandoff(): Promise<void> {
-  if (!state.story.folderPath) return;
-  if (state.saveDebounce) {
-    window.clearTimeout(state.saveDebounce);
-    state.saveDebounce = null;
-  }
-  try {
-    const res = await callTool<{ story?: Story }>('app_save_story', {
-      story: state.story,
-      baseRevision: state.story.revision || 0,
-    });
-    if (res?.story) {
-      state.story.revision = res.story.revision;
-      state.story.updatedAt = res.story.updatedAt;
-    }
-  } catch {
-    // Allow handoff to proceed if disk flush hits a transient error.
-  }
-}
-
 export async function dispatchAgentMessage(envelope: string, successStatus: string): Promise<boolean> {
   refreshHostCapabilities();
   if (!state.hostCanMessage) {
@@ -115,7 +95,7 @@ export async function dispatchAgentMessage(envelope: string, successStatus: stri
 export async function triggerResearchForNode(node: StoryNode): Promise<void> {
   if (!state.story.folderPath) return;
   try {
-    await callTool('app_save_story', { story: state.story, baseRevision: state.story.revision || 0 });
+    await uiHooks.persistStory(true);
     const query = node.body?.trim() ? `${node.title} (${node.body.trim()})` : node.title;
     const note = `Research topic: "${query}". Use web search or a research agent to gather key facts, references, and primary sources. For each finding, call add_story_node (story_dir="${state.story.folderPath}", kind="url" or "note", tags=["research-finding","unreviewed"], cluster_id="${node.clusterId || ''}", placed near x=${Math.round(node.x)}, y=${Math.round(node.y)}) and link it to ${node.id} with connect_story_nodes, then call open_ghostwriter(story_dir="${state.story.folderPath}") so I can review the cards on the canvas.`;
     const envelope = buildCanonicalEnvelope(
@@ -150,7 +130,11 @@ export async function handleMaterialiseSubmit(): Promise<void> {
       ensureSkillBindings();
     }
     state.preferences.defaultFormat = state.materialiseFormat;
-    void callTool('app_save_preferences', { preferences: state.preferences });
+    void callTool<{ settingsDigest?: string }>('app_save_preferences', { preferences: state.preferences })
+      .then((prefRes) => {
+        state.settingsDigest = prefRes?.settingsDigest ?? '';
+      })
+      .catch(() => {});
 
     const formatLabel = state.materialiseFormat === 'custom' && state.materialiseCustom.trim()
       ? state.materialiseCustom.trim()
@@ -204,7 +188,7 @@ export async function handleDockAttach(): Promise<void> {
     return;
   }
   try {
-    await flushStoryBeforeHandoff();
+    await uiHooks.persistStory(true);
     const input = document.getElementById('dock-input') as HTMLInputElement | null;
     const note = input?.value || '';
     const text = buildCanonicalEnvelope('Story Context', note);
@@ -258,7 +242,7 @@ export async function handleDockClear(): Promise<void> {
 }
 
 export async function handleDockSend(): Promise<void> {
-  await flushStoryBeforeHandoff();
+  await uiHooks.persistStory(true);
   const input = document.getElementById('dock-input') as HTMLInputElement | null;
   const note = input?.value.trim() || `Review the current "${state.story.title}" storyboard and suggest next beats or connections.`;
   const text = buildCanonicalEnvelope('Canvas Note', note);
@@ -296,7 +280,7 @@ export function describeTaskScope(node: StoryNode): {
 export async function triggerTaskForNode(node: StoryNode): Promise<void> {
   if (!state.story.folderPath) return;
   try {
-    await callTool('app_save_story', { story: state.story, baseRevision: state.story.revision || 0 });
+    await uiHooks.persistStory(true);
     const scope = describeTaskScope(node);
     const instruction = node.body?.trim() ? `${node.title}: ${node.body.trim()}` : node.title;
     const scopeDetail = [
@@ -320,7 +304,7 @@ export async function triggerTaskForNode(node: StoryNode): Promise<void> {
 export async function triggerIllustrateForNode(node: StoryNode): Promise<void> {
   if (!state.story.folderPath) return;
   try {
-    await callTool('app_save_story', { story: state.story, baseRevision: state.story.revision || 0 });
+    await uiHooks.persistStory(true);
     const brief = node.body?.trim() ? `${node.title}: ${node.body.trim()}` : node.title;
     const tagSummary = node.tags && node.tags.length > 0 ? ` Tags/specs: ${node.tags.join(', ')}.` : '';
     const note = `Generate an image/diagram using Nano Banana 3 for "${brief}".${tagSummary} Inspect story.json and any nodes connected to ${node.id} (or sharing its cluster) so the visual accurately reflects the surrounding concepts. Keep the visual clean, legible on light and dark themes, and focused on one clear concept. Save the generated PNG, then attach it directly to this card with update_story_node(story_dir="${state.story.folderPath}", node_id="${node.id}", file_path="<generated_png_path>", tags=["nano-banana-3","unreviewed"]) and call open_ghostwriter(story_dir="${state.story.folderPath}") so I can preview and review it on the canvas.`;
@@ -345,7 +329,7 @@ export async function triggerHeroForTimeline(tl: Timeline): Promise<void> {
     const aspect = tl.heroAspect?.trim() || defaults.aspect;
     tl.heroRole = role;
     tl.heroAspect = aspect;
-    await callTool('app_save_story', { story: state.story, baseRevision: state.story.revision || 0 });
+    await uiHooks.persistStory(true);
     const promptPart = tl.heroPrompt?.trim()
       ? ` Visual direction: ${tl.heroPrompt.trim()}.`
       : '';

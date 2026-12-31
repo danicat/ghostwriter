@@ -366,6 +366,10 @@ func TestTwoTierSettingsGlobalAndWorkspace(t *testing.T) {
 	if prefs["showGrid"] != true || prefs["defaultFormat"] != "blog_post" {
 		t.Fatalf("merged effective preferences = %#v, want showGrid=true defaultFormat=blog_post", prefs)
 	}
+	saveDigest, _ := sc["settingsDigest"].(string)
+	if saveDigest == "" {
+		t.Fatalf("app_save_settings missing settingsDigest")
+	}
 
 	// Reset workspace key override -> falls back to global showGrid=false
 	resetRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -379,6 +383,10 @@ func TestTwoTierSettingsGlobalAndWorkspace(t *testing.T) {
 	resetPrefs := resetSC["preferences"].(map[string]any)
 	if resetPrefs["showGrid"] != false {
 		t.Fatalf("after reset showGrid = %#v, want false (from global)", resetPrefs["showGrid"])
+	}
+	resetDigest, _ := resetSC["settingsDigest"].(string)
+	if resetDigest == "" || resetDigest == saveDigest {
+		t.Fatalf("app_reset_settings settingsDigest = %q, want non-empty and different from %q", resetDigest, saveDigest)
 	}
 }
 

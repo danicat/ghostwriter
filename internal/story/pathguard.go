@@ -273,3 +273,17 @@ func ResolveModeStoryRead(workspace, target string) (string, error) {
 func ResolveModeStoryWrite(workspace, target string) (string, error) {
 	return resolveModeStoryPath(workspace, target, true)
 }
+
+// ResolveHomeDir validates target as an existing directory strictly confined
+// inside $HOME using mcp-app-kit's pathguard.Guard.ResolveHomeDir.
+func ResolveHomeDir(target string) (string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user home directory: %w", err)
+	}
+	guard, err := cachedGuard([]string{homeDir})
+	if err != nil {
+		return "", err
+	}
+	return guard.ResolveHomeDir(homeDir, target)
+}
