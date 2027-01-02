@@ -2,6 +2,18 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.5.2] - 2027-01-02
+
+### Added
+- **Exact pixel positioning and alignment**: Added `X (px)`, `Y (px)`, and `Timeline %` inputs to the Node Inspector, plus **Align** and **Distribute** controls (with optional pixel gap) for Shift-selected cards and cluster members.
+- **1:1 AI layout parity**: Added canonical `canvasGeometry` bounding boxes and pairwise overlap reporting to `get_story_graph`, along with an atomic `position_story_elements` MCP tool for batch coordinate updates, alignment, and spacing distribution.
+
+### Changed
+- **Freeform canvas and direct links**: Removed forced auto-layout, obstacle-avoiding edge routing, and hover dimming so cards and clusters stay exactly where you place them, with direct links between elements and uncapped 600 to 6000 px timeline spine scaling.
+
+### Fixed
+- **Coordinate and anchor fidelity**: Preserved explicit `(x, y)` coordinates verbatim in `add_story_node` and `update_story_node` without collision nudging, and kept anchored timeline positions synced when translating clusters or rescaling the main spine.
+
 ## [0.5.1] - 2026-12-31
 
 ### Added
