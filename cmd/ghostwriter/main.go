@@ -26,7 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.5.2"
+var version = "0.5.3"
 
 func main() {
 	rt, err := stdio.Parse(stdio.Config{

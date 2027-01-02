@@ -93,7 +93,7 @@ func New(st *story.Store, rec *recorder.Manager) *Server {
 
 	s.mcpServer = mcp.NewServer(&mcp.Implementation{
 		Name:    "ghostwriter",
-		Version: "0.5.2",
+		Version: "0.5.3",
 	}, nil)
 
 	s.registerResource()

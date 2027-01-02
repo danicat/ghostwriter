@@ -2,6 +2,11 @@
 
 All notable changes to Ghostwriter are documented in this file.
 
+## [0.5.3] - 2027-01-02
+
+### Fixed
+- **Folder Switcher dropdown visibility**: Stopped the top header from clipping the Folder Switcher popover so the full menu (path entry, Browse..., and Recent folders) floats cleanly below the header, stays bounded inside narrow side panes, closes when Browse... is clicked, and keeps the Ghostwriter logo and story title visible.
+
 ## [0.5.2] - 2027-01-02
 
 ### Added
