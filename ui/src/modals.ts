@@ -109,6 +109,7 @@ export function ensureFolderSwitcher(): FolderSwitcherHandle {
       return folderStateFromState() || { path: folderPath, homeDir: state.homeDir || undefined };
     },
     onBrowse: async () => {
+      state.folderSwitcher?.close();
       await openKitFilePicker('folder');
       return null;
     },

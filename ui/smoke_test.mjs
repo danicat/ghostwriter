@@ -68,6 +68,57 @@ test('Ghostwriter UI source has zero native title= tooltips, zero legacy bind im
   );
 });
 
+test('Zone 1 header CSS does not clip Folder Switcher popover and anchors menu cleanly inside narrow panes', () => {
+  const css = fs.readFileSync(path.join(srcDir, 'styles.css'), 'utf8');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+
+  const extractRule = (source, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const re = new RegExp(`(^|[}\\s])${escaped}\\s*\\{([^}]*)\\}`, 'm');
+    const m = source.match(re);
+    assert.ok(m, `Expected CSS rule for "${selector}"`);
+    return m[2];
+  };
+
+  // .zone1 must float popovers above Zone 2 and Zone 3
+  const zone1Rule = extractRule(css, '.zone1');
+  assert.match(zone1Rule, /position\s*:\s*relative\b/, '.zone1 must set position: relative');
+  assert.match(zone1Rule, /z-index\s*:\s*40\b/, '.zone1 must set z-index: 40');
+  assert.match(zone1Rule, /overflow\s*:\s*visible\b/, '.zone1 must set overflow: visible');
+
+  // .shell, .zone1-left, and #zone1-folder-slot must not clip .kit-folder-menu
+  const shellRule = extractRule(css, '.shell');
+  assert.doesNotMatch(shellRule, /overflow\s*:\s*(hidden|clip|auto|scroll)\b/, '.shell must not clip popovers');
+
+  const zone1LeftRule = extractRule(css, '.zone1-left');
+  assert.doesNotMatch(zone1LeftRule, /overflow\s*:\s*(hidden|clip|auto|scroll)\b/, '.zone1-left must not set overflow: hidden');
+
+  const folderSlotRule = extractRule(css, '.zone1-left #zone1-folder-slot');
+  assert.doesNotMatch(folderSlotRule, /overflow\s*:\s*(hidden|clip|auto|scroll)\b/, '.zone1-left #zone1-folder-slot must not clip popovers');
+
+  // .story-pill retains clean single-line ellipsis truncation
+  const storyPillRule = extractRule(css, '.story-pill');
+  assert.match(storyPillRule, /white-space\s*:\s*nowrap\b/, '.story-pill must remain single-line');
+  assert.match(storyPillRule, /overflow\s*:\s*hidden\b/, '.story-pill must retain overflow: hidden for ellipsis');
+  assert.match(storyPillRule, /text-overflow\s*:\s*ellipsis\b/, '.story-pill must retain text-overflow: ellipsis');
+
+  // .zone1-left .kit-folder-menu anchors left inside narrow 380-540px side-pane viewports
+  const menuRule = extractRule(css, '.zone1-left .kit-folder-menu');
+  assert.match(menuRule, /left\s*:\s*0\b/, '.zone1-left .kit-folder-menu must set left: 0');
+  assert.match(menuRule, /right\s*:\s*auto\b/, '.zone1-left .kit-folder-menu must set right: auto');
+  assert.match(menuRule, /max-width\s*:\s*calc\(\s*100vw\s*-\s*24px\s*\)/, '.zone1-left .kit-folder-menu must stay bounded within narrow viewports');
+
+  // Built single-file bundle must reflect the unclipped Zone 1 CSS
+  const builtZone1Left = html.match(/\.zone1-left\{([^}]*)\}/);
+  assert.ok(builtZone1Left, 'Expected .zone1-left rule in built app.html');
+  assert.doesNotMatch(builtZone1Left[1], /overflow\s*:\s*hidden\b/, 'Built app.html .zone1-left must not clip popovers');
+  assert.match(
+    html,
+    /\.zone1-left\s+\.kit-folder-menu\{[^}]*left\s*:\s*0[^}]*right\s*:\s*auto/,
+    'Built app.html must include anchored .zone1-left .kit-folder-menu override',
+  );
+});
+
 test('createFilterCombobox keyboard navigation preserves all options across ArrowDown/ArrowUp and selects on Enter', async () => {
   const { createFilterCombobox } = await import('./src/combobox.ts');
   const makeEl = (tag) => {
