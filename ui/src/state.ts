@@ -106,9 +106,11 @@ export const state = {
 
   camera: { x: -40, y: 10, scale: 0.78 } as Camera,
   selectedNodeId: null as string | null,
+  selectedNodeIds: [] as string[],
   selectedEdgeId: null as string | null,
   selectedTimelineId: null as string | null,
   selectedClusterId: null as string | null,
+  alignGapPx: '' as string,
   draftNewNodeId: null as string | null,
   draftNewNodeDirty: false,
   draftNewNodeInit: null as { timelineId: string; x: number; y: number } | null,
@@ -132,6 +134,9 @@ export const state = {
     body: string;
     url: string;
     timelineId: string;
+    timelineT: number;
+    x: number;
+    y: number;
     clusterId: string;
     citation: boolean;
     copyeditOnly: boolean;

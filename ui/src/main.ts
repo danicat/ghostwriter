@@ -35,6 +35,8 @@ import {
 import {
   attachCanvasInteractions,
   CanvasState,
+  computeCanvasBounds,
+  findNearestTimelineForPoint,
   NODE_H,
   NODE_W,
   renderCanvasSVG,
@@ -43,7 +45,12 @@ import {
   SPINE_Y,
   spineWidth,
 } from './canvas';
-import { computeFullCanvasBounds, computeVisualLayout, routeCanvasEdges } from './routing';
+import {
+  alignNodes,
+  AlignMode,
+  distributeNodes,
+  DistributeMode,
+} from './canvas_math';
 import { brandLogoSVG, icons } from './icons';
 import {
   app,
@@ -183,7 +190,12 @@ function performRedo(): void {
 }
 
 function clearStaleSelection(): void {
-  if (state.selectedNodeId && !state.story.nodes.some((n) => n.id === state.selectedNodeId)) state.selectedNodeId = null;
+  const validNodeIds = new Set(state.story.nodes.map((n) => n.id));
+  if (state.selectedNodeId && !validNodeIds.has(state.selectedNodeId)) state.selectedNodeId = null;
+  state.selectedNodeIds = state.selectedNodeIds.filter((id) => validNodeIds.has(id));
+  if (!state.selectedNodeId && state.selectedNodeIds.length > 0) {
+    state.selectedNodeId = state.selectedNodeIds[state.selectedNodeIds.length - 1];
+  }
   if (state.selectedEdgeId && !state.story.edges.some((e) => e.id === state.selectedEdgeId)) state.selectedEdgeId = null;
   if (state.selectedTimelineId && !state.story.timelines.some((t) => t.id === state.selectedTimelineId)) state.selectedTimelineId = null;
   if (state.selectedClusterId && !state.story.clusters.some((c) => c.id === state.selectedClusterId)) state.selectedClusterId = null;
@@ -296,6 +308,7 @@ function applyBootstrap(payload: Partial<BootstrapPayload>): void {
 
   if (!sameStory) {
     state.selectedNodeId = null;
+    state.selectedNodeIds = [];
     state.selectedEdgeId = null;
     state.selectedTimelineId = null;
     state.selectedClusterId = null;
@@ -314,16 +327,14 @@ function fitCanvas(): void {
   if (rect.width < 20 || rect.height < 20) return;
 
   const activeStory = activeDisplayStory();
-  const layout = computeVisualLayout(activeStory, NODE_W, NODE_H, SPINE_Y, SPINE_X0);
-  const routed = routeCanvasEdges(activeStory, layout, NODE_W, NODE_H, SPINE_Y);
-  const fullBounds = computeFullCanvasBounds(activeStory, layout, routed);
+  const fullBounds = computeCanvasBounds(activeStory);
 
   const padX = 28;
   const padY = 28;
-  const minX = fullBounds.x1 - padX;
-  const maxX = fullBounds.x2 + padX;
-  const minY = fullBounds.y1 - padY;
-  const maxY = fullBounds.y2 + padY;
+  const minX = fullBounds.minX - padX;
+  const maxX = fullBounds.maxX + padX;
+  const minY = fullBounds.minY - padY;
+  const maxY = fullBounds.maxY + padY;
 
   const w = Math.max(300, maxX - minX);
   const h = Math.max(220, maxY - minY);
@@ -339,6 +350,7 @@ function getCanvasState(): CanvasState {
     story: activeDisplayStory(),
     camera: state.camera,
     selectedNodeId: state.selectedNodeId,
+    selectedNodeIds: state.selectedNodeIds,
     selectedEdgeId: state.selectedEdgeId,
     selectedTimelineId: state.selectedTimelineId,
     selectedClusterId: state.selectedClusterId,
@@ -535,14 +547,22 @@ function syncDraftFromInputs(): void {
   if (!node) return;
   const titleEl = document.getElementById('ins-title') as HTMLInputElement | null;
   const bodyEl = document.getElementById('ins-body') as HTMLTextAreaElement | null;
-  const tlEl = document.getElementById('ins-timeline') as HTMLSelectElement | null;
-  const clEl = document.getElementById('ins-cluster') as HTMLSelectElement | null;
+  const tlEl = document.getElementById('ins-timeline') as HTMLInputElement | null;
+  const clEl = document.getElementById('ins-cluster') as HTMLInputElement | null;
+  const xEl = document.getElementById('ins-x') as HTMLInputElement | null;
+  const yEl = document.getElementById('ins-y') as HTMLInputElement | null;
+  const tEl = document.getElementById('ins-timeline-t') as HTMLInputElement | null;
   const citEl = document.getElementById('ins-citation') as HTMLInputElement | null;
   const ceEl = document.getElementById('ins-copyedit-only') as HTMLInputElement | null;
   if (titleEl) node.title = titleEl.value;
   if (bodyEl) node.body = bodyEl.value;
   if (tlEl) node.timelineId = tlEl.value;
   if (clEl) node.clusterId = clEl.value;
+  if (xEl && xEl.value.trim() !== '' && Number.isFinite(Number(xEl.value))) node.x = Number(xEl.value);
+  if (yEl && yEl.value.trim() !== '' && Number.isFinite(Number(yEl.value))) node.y = Number(yEl.value);
+  if (tEl && tEl.value.trim() !== '' && Number.isFinite(Number(tEl.value))) {
+    node.timelineT = Math.max(0, Math.min(100, Number(tEl.value)));
+  }
   if (citEl) node.citation = citEl.checked;
   if (ceEl) node.copyeditOnly = ceEl.checked;
 }
@@ -571,6 +591,7 @@ function cancelDraftNewNode(rerender = true): void {
   state.story.nodes = state.story.nodes.filter((n) => n.id !== id);
   state.story.edges = state.story.edges.filter((e) => e.sourceId !== id && e.targetId !== id);
   if (state.selectedNodeId === id) state.selectedNodeId = null;
+  state.selectedNodeIds = state.selectedNodeIds.filter((x) => x !== id);
   if (state.activeDrawer === 'inspector') state.activeDrawer = 'none';
   if (rerender) renderAll();
 }
@@ -614,22 +635,13 @@ function startNewNoteDraft(opts?: { x?: number; y?: number }): void {
   let timelineT = 50;
 
   if (opts?.x != null && opts?.y != null) {
-    const sw = spineWidth(state.story);
     x = opts.x;
     y = opts.y;
-    if (state.preferences.snapToTimeline && x >= SPINE_X0 - 40 && x <= SPINE_X0 + sw + 40) {
-      let bestTl: Timeline | null = null;
-      let bestDist = 165;
-      for (const tl of state.story.timelines) {
-        const d = Math.abs(y - (SPINE_Y + tl.offsetY));
-        if (d < bestDist) {
-          bestDist = d;
-          bestTl = tl;
-        }
-      }
-      if (bestTl) {
-        timelineId = bestTl.id;
-        timelineT = Math.max(0, Math.min(100, ((x - SPINE_X0) / sw) * 100));
+    if (state.preferences.snapToTimeline) {
+      const hit = findNearestTimelineForPoint(state.story, x, y, 165);
+      if (hit) {
+        timelineId = hit.timeline.id;
+        timelineT = hit.t;
       }
     }
   } else {
@@ -659,6 +671,7 @@ function startNewNoteDraft(opts?: { x?: number; y?: number }): void {
   state.draftNewNodeDirty = false;
   state.draftNewNodeInit = { timelineId, x, y };
   state.selectedNodeId = node.id;
+  state.selectedNodeIds = [node.id];
   state.selectedEdgeId = null;
   state.selectedTimelineId = null;
   state.selectedClusterId = null;
@@ -707,6 +720,7 @@ function addNodeToCanvas(partial: Partial<StoryNode>, openInspector = false): St
   };
   state.story.nodes.push(node);
   state.selectedNodeId = node.id;
+  state.selectedNodeIds = [node.id];
   state.selectedEdgeId = null;
   state.selectedTimelineId = null;
   state.selectedClusterId = null;
@@ -880,6 +894,101 @@ function wireTooltips(): void {
   // Handled globally via Shadow-DOM top-layer initKitTooltips({ root }).
 }
 
+function parseOptionalGapPx(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function alignModeLabel(mode: AlignMode): string {
+  switch (mode) {
+    case 'left': return 'left';
+    case 'center_x': return 'horizontal center';
+    case 'right': return 'right';
+    case 'top': return 'top';
+    case 'center_y': return 'vertical center';
+    case 'bottom': return 'bottom';
+  }
+}
+
+function renderSelectionAlignBar(): void {
+  const host = document.getElementById('selection-align-host');
+  if (!host) return;
+  const count = state.selectedNodeIds.length;
+  if (state.connectMode || state.branchMode || count < 2) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = `
+    <div class="align-bar" role="toolbar" aria-label="Align and distribute selected cards">
+      <span class="align-bar-count">${count} selected</span>
+      <div class="align-bar-sep"></div>
+      <button class="icon-btn" type="button" data-sel-align="left" data-kit-tooltip="Align Left" aria-label="Align Left">${icons.alignLeft(15)}</button>
+      <button class="icon-btn" type="button" data-sel-align="center_x" data-kit-tooltip="Align Center Horizontal" aria-label="Align Center Horizontal">${icons.alignCenterH(15)}</button>
+      <button class="icon-btn" type="button" data-sel-align="right" data-kit-tooltip="Align Right" aria-label="Align Right">${icons.alignRight(15)}</button>
+      <button class="icon-btn" type="button" data-sel-align="top" data-kit-tooltip="Align Top" aria-label="Align Top">${icons.alignTop(15)}</button>
+      <button class="icon-btn" type="button" data-sel-align="center_y" data-kit-tooltip="Align Center Vertical" aria-label="Align Center Vertical">${icons.alignCenterV(15)}</button>
+      <button class="icon-btn" type="button" data-sel-align="bottom" data-kit-tooltip="Align Bottom" aria-label="Align Bottom">${icons.alignBottom(15)}</button>
+      <div class="align-bar-sep"></div>
+      <button class="icon-btn" type="button" data-sel-dist="horizontal" data-kit-tooltip="Distribute Horizontally" aria-label="Distribute Horizontally">${icons.distributeH(15)}</button>
+      <button class="icon-btn" type="button" data-sel-dist="vertical" data-kit-tooltip="Distribute Vertically" aria-label="Distribute Vertically">${icons.distributeV(15)}</button>
+      <label class="align-gap-wrap" data-kit-tooltip="Optional gap between card borders in pixels (blank distributes evenly)">
+        <span>Gap</span>
+        <input id="sel-dist-gap" class="align-gap-input" type="number" step="4" placeholder="Auto" value="${escapeHtml(state.alignGapPx)}" aria-label="Spacing gap in pixels"/>
+      </label>
+      <div class="align-bar-sep"></div>
+      <button class="icon-btn" type="button" id="sel-align-clear" data-kit-tooltip="Clear selection" aria-label="Clear selection">${icons.close(14)}</button>
+    </div>
+  `;
+
+  host.querySelectorAll('[data-sel-align]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const mode = (el as HTMLElement).dataset.selAlign as AlignMode;
+      pushUndo();
+      const moved = alignNodes(state.story, state.selectedNodeIds, mode);
+      if (moved > 0) {
+        persistStory(true);
+        renderAll();
+        showStatus(`Aligned ${moved} cards (${alignModeLabel(mode)}).`, 2200, 'success');
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-sel-dist]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const mode = (el as HTMLElement).dataset.selDist as DistributeMode;
+      const gapEl = document.getElementById('sel-dist-gap') as HTMLInputElement | null;
+      const rawGap = gapEl ? gapEl.value : state.alignGapPx;
+      state.alignGapPx = rawGap;
+      const gapPx = parseOptionalGapPx(rawGap);
+      if (gapPx === undefined && state.selectedNodeIds.length < 3) {
+        showStatus('Enter a pixel gap or select 3+ cards to distribute evenly.', 3000, 'info');
+        return;
+      }
+      pushUndo();
+      const moved = distributeNodes(state.story, state.selectedNodeIds, mode, gapPx);
+      if (moved > 0) {
+        persistStory(true);
+        renderAll();
+        const suffix = gapPx !== undefined ? ` (${gapPx} px gap)` : '';
+        showStatus(`Distributed ${moved} cards ${mode === 'horizontal' ? 'horizontally' : 'vertically'}${suffix}.`, 2200, 'success');
+      }
+    });
+  });
+
+  document.getElementById('sel-dist-gap')?.addEventListener('input', (e) => {
+    state.alignGapPx = (e.target as HTMLInputElement).value;
+  });
+
+  document.getElementById('sel-align-clear')?.addEventListener('click', () => {
+    state.selectedNodeId = null;
+    state.selectedNodeIds = [];
+    renderCanvasOnly();
+    renderSelectionAlignBar();
+  });
+}
+
 function renderModePill(): string {
   if (state.connectMode && !state.connectFromId) {
     const label = state.connectStyle === 'arc'
@@ -973,6 +1082,7 @@ function renderAll(): void {
     <main class="zone3">
       <div class="status-banner" id="status-banner" style="display:none"></div>
       ${renderModePill()}
+      <div id="selection-align-host"></div>
       <div class="canvas-viewport ${state.preferences.showGrid ? 'show-grid' : ''}" id="canvas-viewport">
         <svg class="canvas-svg" id="canvas-svg"></svg>
       </div>
@@ -999,84 +1109,126 @@ function renderAll(): void {
         resolveDraftNewNode(false);
       }
       state.selectedNodeId = id;
+      state.selectedNodeIds = id ? [id] : [];
       state.selectedEdgeId = null;
       state.selectedTimelineId = null;
       state.selectedClusterId = null;
       if (state.activeDrawer === 'inspector' && (!state.draftNewNodeId || id !== state.draftNewNodeId)) state.activeDrawer = 'none';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
+    },
+    onToggleSelectNode: (id) => {
+      if (state.draftNewNodeId && id !== state.draftNewNodeId) {
+        resolveDraftNewNode(false);
+      }
+      const next = [...state.selectedNodeIds];
+      if (state.selectedNodeId && !next.includes(state.selectedNodeId)) {
+        next.push(state.selectedNodeId);
+      }
+      const existingIdx = next.indexOf(id);
+      if (existingIdx >= 0) {
+        next.splice(existingIdx, 1);
+      } else {
+        next.push(id);
+      }
+      state.selectedNodeIds = next;
+      state.selectedNodeId = next.length > 0 ? next[next.length - 1] : null;
+      state.selectedEdgeId = null;
+      state.selectedTimelineId = null;
+      state.selectedClusterId = null;
+      if (next.length !== 1 && state.activeDrawer === 'inspector') {
+        state.activeDrawer = 'none';
+      }
+      renderCanvasOnly();
+      renderDrawer();
+      renderSelectionAlignBar();
     },
     onOpenNode: (id) => {
       if (state.draftNewNodeId && id !== state.draftNewNodeId) {
         resolveDraftNewNode(false);
       }
       state.selectedNodeId = id;
+      state.selectedNodeIds = [id];
       state.selectedEdgeId = null;
       state.selectedTimelineId = null;
       state.selectedClusterId = null;
       state.activeDrawer = 'inspector';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onSelectEdge: (id) => {
       resolveDraftNewNode(false);
       state.selectedEdgeId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedTimelineId = null;
       state.selectedClusterId = null;
       if (state.activeDrawer === 'inspector') state.activeDrawer = 'none';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onOpenEdge: (id) => {
       resolveDraftNewNode(false);
       state.selectedEdgeId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedTimelineId = null;
       state.selectedClusterId = null;
       state.activeDrawer = 'inspector';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onSelectTimeline: (id) => {
       resolveDraftNewNode(false);
       state.selectedTimelineId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedEdgeId = null;
       state.selectedClusterId = null;
       if (state.activeDrawer === 'inspector') state.activeDrawer = 'none';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onOpenTimeline: (id) => {
       resolveDraftNewNode(false);
       state.selectedTimelineId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedEdgeId = null;
       state.selectedClusterId = null;
       state.activeDrawer = 'inspector';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onSelectCluster: (id) => {
       resolveDraftNewNode(false);
       state.selectedClusterId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedEdgeId = null;
       state.selectedTimelineId = null;
       if (state.activeDrawer === 'inspector') state.activeDrawer = 'none';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onOpenCluster: (id) => {
       resolveDraftNewNode(false);
       state.selectedClusterId = id;
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
       state.selectedEdgeId = null;
       state.selectedTimelineId = null;
       state.activeDrawer = 'inspector';
       renderCanvasOnly();
       renderDrawer();
+      renderSelectionAlignBar();
     },
     onCanvasDoubleClick: (wx, wy) => {
       startNewNoteDraft({ x: wx, y: wy });
@@ -1255,6 +1407,7 @@ function renderAll(): void {
   });
 
   renderDrawer();
+  renderSelectionAlignBar();
   renderZone4();
   updateStatusBanner();
   wireTooltips();
@@ -1332,14 +1485,19 @@ window.addEventListener('keydown', (e) => {
     state.activeDrawer = 'inspector';
     renderDrawer();
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selectedNodeId || state.selectedEdgeId)) {
+  if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selectedNodeIds.length > 0 || state.selectedNodeId || state.selectedEdgeId)) {
     pushUndo();
-    if (state.selectedNodeId) {
-      state.deletedNodeIds.add(state.selectedNodeId);
-      state.story.edges.forEach((edge) => { if (edge.sourceId === state.selectedNodeId || edge.targetId === state.selectedNodeId) state.deletedEdgeIds.add(edge.id); });
-      state.story.nodes = state.story.nodes.filter((n) => n.id !== state.selectedNodeId);
-      state.story.edges = state.story.edges.filter((edge) => edge.sourceId !== state.selectedNodeId && edge.targetId !== state.selectedNodeId);
+    if (state.selectedNodeIds.length > 0 || state.selectedNodeId) {
+      const delSet = new Set<string>(state.selectedNodeIds);
+      if (state.selectedNodeId) delSet.add(state.selectedNodeId);
+      delSet.forEach((id) => state.deletedNodeIds.add(id));
+      state.story.edges.forEach((edge) => {
+        if (delSet.has(edge.sourceId) || delSet.has(edge.targetId)) state.deletedEdgeIds.add(edge.id);
+      });
+      state.story.nodes = state.story.nodes.filter((n) => !delSet.has(n.id));
+      state.story.edges = state.story.edges.filter((edge) => !delSet.has(edge.sourceId) && !delSet.has(edge.targetId));
       state.selectedNodeId = null;
+      state.selectedNodeIds = [];
     } else if (state.selectedEdgeId) {
       state.deletedEdgeIds.add(state.selectedEdgeId);
       state.story.edges = state.story.edges.filter((edge) => edge.id !== state.selectedEdgeId);
@@ -1353,6 +1511,7 @@ window.addEventListener('keydown', (e) => {
     resolveDraftNewNode(false);
     exitInteractiveModes();
     state.activeDrawer = 'none';
+    state.selectedNodeIds = state.selectedNodeId ? [state.selectedNodeId] : [];
     renderAll();
   }
 });

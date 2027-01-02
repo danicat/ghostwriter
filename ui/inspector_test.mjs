@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderSafeMarkdown } from './src/markdown.ts';
+import { renderSafeMarkdown, stripMarkdownForPreview } from './src/markdown.ts';
 import {
   contentLabelForNodeKind,
   findNearestTimelineInBounds,
@@ -101,4 +101,12 @@ test('renderSafeMarkdown neutralizes XSS payloads and javascript: URLs', () => {
   assert.ok(!html.includes('<a href="javascript:'), html);
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), html);
   assert.ok(html.includes('<code>&lt;b&gt;raw&lt;/b&gt;</code>'), html);
+});
+
+test('stripMarkdownForPreview removes raw Markdown syntax cleanly', () => {
+  assert.equal(
+    stripMarkdownForPreview('## **Date:** [Thu, Dec 31](https://danicat.dev) `OP-0003` — *Anchor*'),
+    'Date: Thu, Dec 31 OP-0003 — Anchor',
+  );
+  assert.equal(stripMarkdownForPreview('- First *beat*\n> Second __beat__'), 'First beat Second beat');
 });

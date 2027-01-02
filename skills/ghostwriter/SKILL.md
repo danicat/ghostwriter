@@ -20,13 +20,23 @@ Ghostwriter owns storytelling, unrestricted messy multimodal capture, Sacred Tim
 
 ## Canvas Tools
 
-- **Open, discover & manage stories**: `open_ghostwriter`, `list_stories`, `create_story`, `save_story_copy`, `get_story_graph`, `update_story_meta`, `list_skills`, `prepare_materialise`
+- **Open, discover & manage stories**: `open_ghostwriter`, `list_stories`, `create_story`, `save_story_copy`, `get_story_graph` (also returns canonical `canvasGeometry` bounding boxes and pairwise node `overlaps`), `update_story_meta`, `list_skills`, `prepare_materialise`
 - **Version snapshots & reviews**: `story_versions` (`action: "list" | "get" | "save_output" | "review" | "restore" | "delete"`) — browse immutable `<story_dir>/versions/vNNN/` timeline snapshots, attach Phase 1 Story IR and Phase 2 drafts, set verdicts (`accepted` / `partial` / `rejected`) + review notes, restore a timeline (auto-saving a pre-restore safety snapshot), or delete unwanted versions.
 - **Settings**: `get_settings`, `update_settings` (non-secret two-tier General + This Workspace preferences including `theme: "system" | "light" | "dark"`)
-- **Nodes**: `add_story_node` (supports `kind: "version"` + `version_id: "vNNN"` to place any saved version onto the Sacred Timeline with extraction/reuse notes in `body`), `update_story_node`, `delete_story_node`
-- **Timelines & branches**: `add_story_branch`, `update_story_timeline` (including `clear_hero: true` to remove a cover/hero image), `delete_story_branch`
+- **Nodes**: `add_story_node` (supports `kind: "version"` + `version_id: "vNNN"` to place any saved version onto the Sacred Timeline with extraction/reuse notes in `body`; honors explicit `x`/`y` verbatim without collision nudging and derives `timeline_t` from `x` when `timeline_id` is set and `timeline_t` is omitted), `update_story_node`, `delete_story_node`
+- **Timelines & branches**: `add_story_branch`, `update_story_timeline` (supports `clear_hero: true` to remove a cover/hero image and `rescale_anchors: true` when changing `main` spine `length` from `600` to `6000` px), `delete_story_branch`
 - **Edges**: `connect_story_nodes`, `update_story_edge`, `delete_story_edge`
-- **Clusters**: `add_story_cluster`, `update_story_cluster`, `delete_story_cluster`
+- **Clusters**: `add_story_cluster`, `update_story_cluster` (translating members by `dx`/`dy` also updates `timelineT` on anchored clusters), `delete_story_cluster`
+- **Batch positioning & alignment**: `position_story_elements` — single atomic revision update that sets exact pixel coordinates for multiple `nodes` (`node_id`, `x`, `y`, `timeline_id`, `timeline_t`), `timelines` (`timeline_id`, `offset_y`, `fork_t`, `merge_t`, `length`, `rescale_anchors`), and `clusters` (`cluster_id`, `timeline_id`, `timeline_t`, `dx`, `dy`), and applies deterministic pixel `align` (`left | center_x | right | top | center_y | bottom`) and `distribute` (`horizontal | vertical` with optional border `gap` px) on explicit `node_ids`.
+
+### Canonical Pixel Coordinate Contract
+
+Ghostwriter renders every card, cluster hull, and timeline directly from its saved coordinates with zero auto-layout overrides:
+
+- **Sacred Timeline spine**: starts at `spineX0 = 120`, runs horizontally at `spineY = 300`, with length `spineWidth` from `600` to `6000` px (default `960`). Branches sit at `y = 300 + timeline.offsetY`.
+- **Node cards**: fixed size `168 × 62` px centered at `(node.x, node.y)` (bounding box `[x - 84, x + 84] × [y - 31, y + 31]`). A straight vertical tether occurs when `timeline_t = clamp(((x - 120) / spineWidth) * 100, 0, 100)`.
+- **Cluster hulls**: tight rectangle around member node boxes expanded by `clusterPadding = { left: 22, top: 34, right: 22, bottom: 22 }`.
+- **Geometry inspection & overlap checks**: Call `get_story_graph` (or inspect `canvasGeometry` returned by `position_story_elements`) to read exact node, cluster, and timeline bounding boxes plus pairwise `overlaps[]`. Place cards with `>= 24` px horizontal or vertical clearance when arranging rows or columns cleanly.
 
 Every write increments `story.revision` so the open canvas refreshes live automatically. Follow any batch of graph edits with `open_ghostwriter(story_dir=...)` to focus the side pane.
 

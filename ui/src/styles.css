@@ -707,10 +707,120 @@ html, body {
   gap: 8px;
 }
 
+.inspector-pos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.inspector-pos-grid.has-t {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 @container (max-width: 420px) {
-  .inspector-meta-grid {
+  .inspector-meta-grid,
+  .inspector-pos-grid,
+  .inspector-pos-grid.has-t {
     grid-template-columns: 1fr;
   }
+}
+
+/* Floating multi-select alignment & distribution bar (WCAG 2.2 AA opaque surface) */
+.align-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 46;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  padding: 4px 7px;
+  border-radius: 10px;
+  background: var(--ui-surface-highest);
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.2);
+}
+
+.align-bar .icon-btn {
+  padding: 0 5px;
+  height: 26px;
+}
+
+@container (max-width: 520px) {
+  .align-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+
+.align-bar-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ui-text);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.align-bar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--ui-border);
+  margin: 0 3px;
+}
+
+.align-gap-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ui-text-muted);
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
+.align-gap-input {
+  width: 52px;
+  height: 24px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.align-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.align-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.align-action-btn:hover {
+  border-color: var(--ui-accent);
+  background: var(--ui-bg);
 }
 
 .inspector-dirty-bar {

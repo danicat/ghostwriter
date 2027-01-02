@@ -16,6 +16,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1456,5 +1457,267 @@ func TestSocialCampaignPrepareMaterialise(t *testing.T) {
 	defaultManifest := matDefaultRes.StructuredContent.(map[string]any)["manifest"].(map[string]any)
 	if defaultManifest["targetFormat"] != "social_campaign" {
 		t.Fatalf("expected defaultFormat fallback social_campaign, got %#v", defaultManifest["targetFormat"])
+	}
+}
+
+func TestCanvasGeometryPixelExactPlacementAndPositionStoryElements(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	ws := filepath.Join(fakeHome, "project")
+	outside := filepath.Join(fakeHome, "other-project")
+	for _, d := range []string{ws, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	ctx := context.Background()
+	// Model-only client (no io.modelcontextprotocol/ui) proves full model visibility.
+	cs := connectTestServer(t, &mcp.ClientCapabilities{})
+
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_ghostwriter",
+		Arguments: map[string]any{"workspace": ws},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_ghostwriter failed: err=%v res=%#v", err, openRes)
+	}
+	storyDir := openRes.StructuredContent.(map[string]any)["story"].(map[string]any)["folderPath"].(string)
+
+	// 1. add_story_node honors explicit (x, y) verbatim without collision nudging and derives timeline_t from x.
+	addNode := func(args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "add_story_node", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("add_story_node(%#v) failed: err=%v res=%#v", args, err, res)
+		}
+		return res.StructuredContent.(map[string]any)["node"].(map[string]any)
+	}
+
+	asFloat := func(v any) float64 {
+		t.Helper()
+		switch n := v.(type) {
+		case float64:
+			return n
+		case json.Number:
+			f, err := n.Float64()
+			if err != nil {
+				t.Fatalf("json.Number.Float64(%v): %v", n, err)
+			}
+			return f
+		default:
+			t.Fatalf("expected number, got %T (%#v)", v, v)
+			return 0
+		}
+	}
+
+	n1 := addNode(map[string]any{
+		"story_dir":   storyDir,
+		"kind":        "note",
+		"title":       "Exact A",
+		"timeline_id": "main",
+		"x":           360.0, // (360-120)/960*100 = 25%
+		"y":           180.0,
+	})
+	if asFloat(n1["x"]) != 360 || asFloat(n1["y"]) != 180 || asFloat(n1["timelineT"]) != 25 {
+		t.Fatalf("n1 exact placement failed: %#v", n1)
+	}
+
+	// Place n2 at exact overlapping coordinates (360, 180) — must NOT be nudged by avoidNodeCollision!
+	n2 := addNode(map[string]any{
+		"story_dir":   storyDir,
+		"kind":        "note",
+		"title":       "Exact B",
+		"timeline_id": "main",
+		"x":           360.0,
+		"y":           180.0,
+	})
+	if asFloat(n2["x"]) != 360 || asFloat(n2["y"]) != 180 {
+		t.Fatalf("n2 was nudged despite explicit (x, y): %#v", n2)
+	}
+
+	// Supply only explicit x (no y) — x must be preserved verbatim and timelineT derived from x.
+	n3 := addNode(map[string]any{
+		"story_dir":   storyDir,
+		"kind":        "note",
+		"title":       "Only X",
+		"timeline_id": "main",
+		"x":           600.0, // (600-120)/960*100 = 50%
+	})
+	if asFloat(n3["x"]) != 600 || asFloat(n3["timelineT"]) != 50 {
+		t.Fatalf("n3 single explicit x was altered: %#v", n3)
+	}
+
+	// Supply only explicit y (no x) — y must be preserved verbatim.
+	n4 := addNode(map[string]any{
+		"story_dir": storyDir,
+		"kind":      "note",
+		"title":     "Only Y",
+		"y":         444.0,
+	})
+	if asFloat(n4["y"]) != 444 {
+		t.Fatalf("n4 single explicit y was altered: %#v", n4)
+	}
+
+	// 2. get_story_graph exposes canonical canvasGeometry (including overlaps for n1 & n2) without polluting story.json.
+	graphRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_story_graph",
+		Arguments: map[string]any{"story_dir": storyDir},
+	})
+	if err != nil || graphRes.IsError {
+		t.Fatalf("get_story_graph failed: err=%v res=%#v", err, graphRes)
+	}
+	gMap := graphRes.StructuredContent.(map[string]any)
+	geom := gMap["canvasGeometry"].(map[string]any)
+	if asFloat(geom["spineX0"]) != 120 || asFloat(geom["spineY"]) != 300 || asFloat(geom["spineWidth"]) != 960 || asFloat(geom["nodeWidth"]) != 168 || asFloat(geom["nodeHeight"]) != 62 {
+		t.Fatalf("unexpected canvasGeometry constants: %#v", geom)
+	}
+	pad := geom["clusterPadding"].(map[string]any)
+	if asFloat(pad["left"]) != 22 || asFloat(pad["top"]) != 34 || asFloat(pad["right"]) != 22 || asFloat(pad["bottom"]) != 22 {
+		t.Fatalf("unexpected clusterPadding: %#v", pad)
+	}
+	overlaps := geom["overlaps"].([]any)
+	if len(overlaps) == 0 {
+		t.Fatalf("expected overlap between n1 and n2 at (360, 180), got none")
+	}
+
+	// Confirm story.json on disk is NOT polluted with canvasGeometry.
+	rawDisk, err := os.ReadFile(filepath.Join(storyDir, story.StoryFileName))
+	if err != nil {
+		t.Fatalf("read story.json: %v", err)
+	}
+	if strings.Contains(string(rawDisk), "canvasGeometry") {
+		t.Fatalf("story.json on disk must not contain canvasGeometry:\n%s", string(rawDisk))
+	}
+
+	// 3. update_story_cluster translates members and updates anchored cluster timelineT.
+	n1ID, n2ID, n3ID, n4ID := n1["id"].(string), n2["id"].(string), n3["id"].(string), n4["id"].(string)
+	clRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_story_cluster",
+		Arguments: map[string]any{
+			"story_dir":   storyDir,
+			"title":       "Anchored Group",
+			"timeline_id": "main",
+			"timeline_t":  25.0,
+			"node_ids":    []string{n1ID, n2ID},
+		},
+	})
+	if err != nil || clRes.IsError {
+		t.Fatalf("add_story_cluster failed: err=%v res=%#v", err, clRes)
+	}
+	clID := clRes.StructuredContent.(map[string]any)["cluster"].(map[string]any)["id"].(string)
+
+	updCl, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_story_cluster",
+		Arguments: map[string]any{
+			"story_dir":  storyDir,
+			"cluster_id": clID,
+			"dx":         96.0, // +10% on 960px spine -> 35%
+			"dy":         -20.0,
+		},
+	})
+	if err != nil || updCl.IsError {
+		t.Fatalf("update_story_cluster failed: err=%v res=%#v", err, updCl)
+	}
+	clAfter := updCl.StructuredContent.(map[string]any)["cluster"].(map[string]any)
+	if asFloat(clAfter["timelineT"]) != 35 {
+		t.Fatalf("anchored cluster timelineT after dx=96 = %#v, want 35", clAfter["timelineT"])
+	}
+
+	// 4. Add a branch and test update_story_timeline(rescale_anchors: true) to 1920 px.
+	brRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_story_branch",
+		Arguments: map[string]any{"story_dir": storyDir, "title": "Variant", "fork_t": 40.0, "merge_t": 80.0, "offset_y": -160.0},
+	})
+	if err != nil || brRes.IsError {
+		t.Fatalf("add_story_branch failed: err=%v res=%#v", err, brRes)
+	}
+	brID := brRes.StructuredContent.(map[string]any)["branch"].(map[string]any)["id"].(string)
+
+	updTl, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_story_timeline",
+		Arguments: map[string]any{
+			"story_dir":       storyDir,
+			"timeline_id":     "main",
+			"length":          1920.0,
+			"rescale_anchors": true,
+		},
+	})
+	if err != nil || updTl.IsError {
+		t.Fatalf("update_story_timeline(rescale_anchors) failed: err=%v res=%#v", err, updTl)
+	}
+	tlStory := updTl.StructuredContent.(map[string]any)["story"].(map[string]any)
+	revBeforeBatch := int(asFloat(tlStory["revision"]))
+	// Branch forkT rescaled from 40% -> 20% (960/1920 = 0.5)
+	for _, rawTl := range tlStory["timelines"].([]any) {
+		m := rawTl.(map[string]any)
+		if m["id"] == brID && asFloat(m["forkT"]) != 20 {
+			t.Fatalf("rescaled branch forkT = %#v, want 20", m["forkT"])
+		}
+	}
+
+	// 5. position_story_elements performs atomic batch positioning + deterministic align/distribute in ONE revision bump.
+	posRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "position_story_elements",
+		Arguments: map[string]any{
+			"story_dir": storyDir,
+			"timelines": []map[string]any{
+				{"timeline_id": "main", "length": 2400.0},
+				{"timeline_id": brID, "offset_y": -200.0, "fork_t": 30.0},
+			},
+			"nodes": []map[string]any{
+				{"node_id": n1ID, "x": 260.0, "y": 150.0},
+				{"node_id": n2ID, "x": 400.0, "y": 190.0},
+				{"node_id": n3ID, "x": 520.0, "y": 170.0},
+				{"node_id": n4ID, "x": 700.0, "y": 210.0},
+			},
+			"node_ids":   []string{n1ID, n2ID, n3ID, n4ID},
+			"align":      "top",
+			"distribute": "horizontal",
+			"gap":        32.0,
+		},
+	})
+	if err != nil || posRes.IsError {
+		t.Fatalf("position_story_elements failed: err=%v res=%#v", err, posRes)
+	}
+	posSC := posRes.StructuredContent.(map[string]any)
+	posStory := posSC["story"].(map[string]any)
+	if gotRev := int(asFloat(posStory["revision"])); gotRev != revBeforeBatch+1 {
+		t.Fatalf("atomic position_story_elements bumped revision from %d to %d, want exactly +1", revBeforeBatch, gotRev)
+	}
+	posGeom := posSC["canvasGeometry"].(map[string]any)
+	if asFloat(posGeom["spineWidth"]) != 2400 {
+		t.Fatalf("expected updated spineWidth=2400, got %#v", posGeom["spineWidth"])
+	}
+	if len(posGeom["overlaps"].([]any)) != 0 {
+		t.Fatalf("expected 0 overlaps after top align + 32px horizontal distribute, got %#v", posGeom["overlaps"])
+	}
+	// Verify exact coordinates: all Y=150; X = 260, 460, 660, 860 (step = 168 + 32 = 200)
+	expectedX := map[string]float64{n1ID: 260, n2ID: 460, n3ID: 660, n4ID: 860}
+	for _, rawN := range posStory["nodes"].([]any) {
+		m := rawN.(map[string]any)
+		id := m["id"].(string)
+		if asFloat(m["y"]) != 150 || asFloat(m["x"]) != expectedX[id] {
+			t.Fatalf("node %s positioned at (%v, %v), want (%v, 150)", id, m["x"], m["y"], expectedX[id])
+		}
+	}
+
+	// 6. Fail-closed validation: bad node ID, invalid align mode, and out-of-workspace path must fail without bumping revision.
+	revAfterBatch := int(asFloat(posStory["revision"]))
+	for _, badArgs := range []map[string]any{
+		{"story_dir": storyDir, "nodes": []map[string]any{{"node_id": "nonexistent", "x": 100.0}}},
+		{"story_dir": storyDir, "node_ids": []string{n1ID, n2ID}, "align": "bogus"},
+		{"story_dir": outside, "nodes": []map[string]any{{"node_id": n1ID, "x": 100.0}}},
+	} {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "position_story_elements", Arguments: badArgs})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Fatalf("expected position_story_elements(%#v) to fail, got %#v", badArgs, res)
+		}
+	}
+	gCheck, _ := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_story_graph", Arguments: map[string]any{"story_dir": storyDir}})
+	if gotRev := int(asFloat(gCheck.StructuredContent.(map[string]any)["revision"])); gotRev != revAfterBatch {
+		t.Fatalf("failed position_story_elements mutated revision: got %d, want %d", gotRev, revAfterBatch)
 	}
 }

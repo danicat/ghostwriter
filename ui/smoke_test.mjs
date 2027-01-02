@@ -39,6 +39,12 @@ test('Ghostwriter built single-file UI bundle satisfies mcp-app-design v0.6.0 an
   assert.ok(!html.includes('Bind to Workspace'), 'Legacy Bind to Workspace copy must be removed');
   assert.ok(!html.includes('bind_token'), 'Legacy bind_token handshake must be removed');
   assert.ok(!html.includes('bind_error'), 'Legacy bind_error handshake must be removed');
+
+  // 1:1 human/AI pixel alignment parity controls present; forced routing removed
+  assert.ok(html.includes('ins-x') && html.includes('ins-y') && html.includes('ins-timeline-t'), 'Expected exact X/Y/Timeline% inspector inputs in bundle');
+  assert.ok(html.includes('data-sel-align') && html.includes('data-sel-dist'), 'Expected multi-select Align and Distribute controls in bundle');
+  assert.ok(html.includes('data-cl-align') && html.includes('data-cl-dist'), 'Expected cluster member Align and Distribute controls in bundle');
+  assert.ok(!html.includes('computeVisualLayout') && !html.includes('routeCanvasEdges'), 'Forced auto-layout/routing must not exist in bundle');
 });
 
 test('Ghostwriter UI source has zero native title= tooltips, zero legacy bind imports, and bounded selectors', () => {

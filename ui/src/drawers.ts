@@ -16,6 +16,15 @@
 
 import { BootstrapPayload, RecorderStatus, Story, StoryCluster, StoryNode, Timeline, VersionDetail, VersionMeta, VersionVerdict } from './types';
 import { resizeStorySpine, SPINE_X0, spineWidth } from './canvas';
+import {
+  alignNodes,
+  AlignMode,
+  clamp,
+  distributeNodes,
+  DistributeMode,
+  syncAnchoredClusterTimelineT,
+  timelineTFromX,
+} from './canvas_math';
 import { icons } from './icons';
 import { contentLabelForNodeKind, resolveInspectorDropdowns } from './inspector_helpers';
 import { renderSafeMarkdown } from './markdown';
@@ -151,6 +160,11 @@ export async function loadVersionDetail(versionId: string): Promise<void> {
 }
 
 
+function formatCoord(v: number): string {
+  if (!Number.isFinite(v)) return '0';
+  return String(Math.round(v * 10) / 10);
+}
+
 function isInspectorNodeDirty(node: StoryNode): boolean {
   const orig = state.inspectorOrigNode;
   if (!orig || state.inspectorNodeId !== node.id) return false;
@@ -159,6 +173,9 @@ function isInspectorNodeDirty(node: StoryNode): boolean {
     (node.body || '') !== orig.body ||
     (node.url || '') !== orig.url ||
     (node.timelineId || '') !== orig.timelineId ||
+    Math.abs((node.timelineT || 0) - orig.timelineT) > 1e-6 ||
+    Math.abs(node.x - orig.x) > 1e-6 ||
+    Math.abs(node.y - orig.y) > 1e-6 ||
     (node.clusterId || '') !== orig.clusterId ||
     Boolean(node.citation) !== orig.citation ||
     Boolean(node.copyeditOnly) !== orig.copyeditOnly
@@ -172,6 +189,9 @@ function restoreInspectorNode(node: StoryNode): void {
   node.body = orig.body;
   node.url = orig.url || undefined;
   node.timelineId = orig.timelineId;
+  node.timelineT = orig.timelineT;
+  node.x = orig.x;
+  node.y = orig.y;
   node.clusterId = orig.clusterId || undefined;
   node.citation = orig.citation;
   node.copyeditOnly = orig.copyeditOnly;
@@ -863,6 +883,9 @@ export function renderDrawer(): void {
           body: node.body || '',
           url: node.url || '',
           timelineId: resolvedTimelineId,
+          timelineT: node.timelineT || 0,
+          x: node.x,
+          y: node.y,
           clusterId: resolvedClusterId,
           citation: Boolean(node.citation),
           copyeditOnly: Boolean(node.copyeditOnly),
@@ -988,6 +1011,22 @@ export function renderDrawer(): void {
                 <div id="ins-cluster-slot"></div>
               </div>
             </div>
+            <div class="inspector-pos-grid ${resolvedTimelineId ? 'has-t' : ''}">
+              <div class="field">
+                <label for="ins-x">X (px)</label>
+                <input id="ins-x" type="number" step="1" value="${formatCoord(node.x)}"/>
+              </div>
+              <div class="field">
+                <label for="ins-y">Y (px)</label>
+                <input id="ins-y" type="number" step="1" value="${formatCoord(node.y)}"/>
+              </div>
+              ${resolvedTimelineId ? `
+                <div class="field">
+                  <label for="ins-timeline-t">Timeline %</label>
+                  <input id="ins-timeline-t" type="number" min="0" max="100" step="0.5" value="${formatCoord(node.timelineT || 0)}"/>
+                </div>
+              ` : ''}
+            </div>
             ${node.assetRelPath ? `<div class="path-text">Asset: ${formatPathHtml(node.assetRelPath)}</div>` : ''}
           </div>
           ${state.inspectorConfirmClose ? `
@@ -1025,15 +1064,19 @@ export function renderDrawer(): void {
           options: buildTimelineOptionsList({ floatingFirst: true }),
           value: resolvedTimelineId,
           onChange: (val) => {
+            const wasAnchored = Boolean(node.timelineId);
             node.timelineId = val;
+            if (!val) {
+              node.timelineT = 0;
+            } else if (!wasAnchored) {
+              node.timelineT = timelineTFromX(node.x, state.story);
+            }
             state.inspectorConfirmClose = false;
             if (isDraftNew) {
               state.draftNewNodeDirty = true;
-              uiHooks.renderCanvasOnly();
-              return;
             }
             uiHooks.renderCanvasOnly();
-            syncDirtyBtn();
+            renderDrawer();
           },
         }).element,
       );
@@ -1119,19 +1162,42 @@ export function renderDrawer(): void {
         state.inspectorConfirmClose = false;
         uiHooks.renderAll();
       });
+      const saveExistingInspectorNode = () => {
+        const edited = {
+          title: node.title,
+          body: node.body,
+          url: node.url ? normalizeUrl(node.url) : undefined,
+          timelineId: node.timelineId,
+          timelineT: node.timelineT,
+          x: node.x,
+          y: node.y,
+          clusterId: node.clusterId,
+          citation: node.citation,
+          copyeditOnly: node.copyeditOnly,
+        };
+        restoreInspectorNode(node);
+        pushUndo();
+        node.title = edited.title;
+        node.body = edited.body;
+        node.url = edited.url;
+        node.timelineId = edited.timelineId;
+        node.timelineT = edited.timelineT;
+        node.x = edited.x;
+        node.y = edited.y;
+        node.clusterId = edited.clusterId;
+        node.citation = edited.citation;
+        node.copyeditOnly = edited.copyeditOnly;
+        uiHooks.persistStory(true);
+        state.activeDrawer = 'none';
+        state.inspectorNodeId = null;
+        state.inspectorOrigNode = null;
+        state.inspectorConfirmClose = false;
+        uiHooks.renderAll();
+        showStatus(`Saved "${node.title}".`, 1800, 'success');
+      };
       if (!isDraftNew) {
         const saveBtn = document.getElementById('ins-save-existing') as HTMLButtonElement | null;
-        saveBtn?.addEventListener('click', () => {
-          pushUndo();
-          if (node.url) node.url = normalizeUrl(node.url);
-          uiHooks.persistStory(true);
-          state.activeDrawer = 'none';
-          state.inspectorNodeId = null;
-          state.inspectorOrigNode = null;
-          state.inspectorConfirmClose = false;
-          uiHooks.renderAll();
-          showStatus(`Saved "${node.title}".`, 1800, 'success');
-        });
+        saveBtn?.addEventListener('click', saveExistingInspectorNode);
       }
       document.getElementById('ins-approve')?.addEventListener('click', () => {
         pushUndo();
@@ -1257,27 +1323,94 @@ export function renderDrawer(): void {
         uiHooks.renderCanvasOnly();
         syncDirtyBtn();
       });
+      const onPosEnter = (e: KeyboardEvent) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (isDraftNew) {
+          uiHooks.commitDraftNewNode();
+          state.activeDrawer = 'none';
+          state.inspectorNodeId = null;
+          state.inspectorOrigNode = null;
+          uiHooks.renderAll();
+        } else if (isInspectorNodeDirty(node)) {
+          saveExistingInspectorNode();
+        }
+      };
+      document.getElementById('ins-x')?.addEventListener('input', (e) => {
+        const raw = (e.target as HTMLInputElement).value.trim();
+        if (raw === '') return;
+        const val = Number(raw);
+        if (!Number.isFinite(val)) return;
+        node.x = val;
+        if (node.timelineId) {
+          node.timelineT = timelineTFromX(node.x, state.story);
+          const tEl = document.getElementById('ins-timeline-t') as HTMLInputElement | null;
+          if (tEl) tEl.value = formatCoord(node.timelineT);
+        }
+        state.inspectorConfirmClose = false;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        syncDirtyBtn();
+      });
+      document.getElementById('ins-x')?.addEventListener('keydown', onPosEnter);
+      document.getElementById('ins-y')?.addEventListener('input', (e) => {
+        const raw = (e.target as HTMLInputElement).value.trim();
+        if (raw === '') return;
+        const val = Number(raw);
+        if (!Number.isFinite(val)) return;
+        node.y = val;
+        state.inspectorConfirmClose = false;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        syncDirtyBtn();
+      });
+      document.getElementById('ins-y')?.addEventListener('keydown', onPosEnter);
+      document.getElementById('ins-timeline-t')?.addEventListener('input', (e) => {
+        const raw = (e.target as HTMLInputElement).value.trim();
+        if (raw === '') return;
+        const val = Number(raw);
+        if (!Number.isFinite(val)) return;
+        node.timelineT = clamp(val, 0, 100);
+        state.inspectorConfirmClose = false;
+        if (isDraftNew) {
+          state.draftNewNodeDirty = true;
+          uiHooks.renderCanvasOnly();
+          return;
+        }
+        uiHooks.renderCanvasOnly();
+        syncDirtyBtn();
+      });
+      document.getElementById('ins-timeline-t')?.addEventListener('keydown', onPosEnter);
       return;
     }
 
     if (state.selectedClusterId) {
       const cl = state.story.clusters.find((c) => c.id === state.selectedClusterId);
       if (!cl) { state.activeDrawer = 'none'; host.innerHTML = ''; return; }
-      const memberCount = state.story.nodes.filter((n) => n.clusterId === cl.id).length;
+      const members = state.story.nodes.filter((n) => n.clusterId === cl.id);
+      const memberCount = members.length;
       host.innerHTML = `
         <div class="inline-drawer drawer-right">
           <div class="drawer-header">
             <span>Inspect Cluster</span>
-            <button class="icon-btn" id="drawer-close">${icons.close(14)}</button>
+            <button class="icon-btn" id="drawer-close" aria-label="Close cluster inspector">${icons.close(14)}</button>
           </div>
           <div class="drawer-body">
             <div style="font-size:11px;color:var(--ui-text-muted)">Drag the cluster title pill on the canvas to move all ${memberCount} member node(s) together.</div>
             <div class="field">
-              <label>Cluster Name</label>
+              <label for="cl-edit-title">Cluster Name</label>
               <input id="cl-edit-title" type="text" value="${escapeHtml(cl.title)}"/>
             </div>
             <div class="field">
-              <label>Accent Color</label>
+              <label for="cl-edit-color">Accent Color</label>
               <select id="cl-edit-color">
                 ${[
                   ['#C7D2FE', 'Periwinkle'],
@@ -1294,13 +1427,40 @@ export function renderDrawer(): void {
             </div>
             ${cl.timelineId ? `
               <div class="field">
-                <label>Timeline Position (${Math.round(cl.timelineT ?? 50)}%)</label>
+                <label for="cl-edit-t">Timeline Position (${Math.round(cl.timelineT ?? 50)}%)</label>
                 <input id="cl-edit-t" type="range" min="0" max="100" value="${Math.round(cl.timelineT ?? 50)}"/>
               </div>
             ` : ''}
+            ${memberCount >= 2 ? `
+              <div class="section-divider"></div>
+              <div class="field">
+                <label>Align Members</label>
+                <div class="align-btn-grid">
+                  <button type="button" class="align-action-btn" data-cl-align="left" data-kit-tooltip="Align member cards left" aria-label="Align Left">${icons.alignLeft(14)}<span>Left</span></button>
+                  <button type="button" class="align-action-btn" data-cl-align="center_x" data-kit-tooltip="Align member cards horizontal center" aria-label="Align Center Horizontal">${icons.alignCenterH(14)}<span>Center H</span></button>
+                  <button type="button" class="align-action-btn" data-cl-align="right" data-kit-tooltip="Align member cards right" aria-label="Align Right">${icons.alignRight(14)}<span>Right</span></button>
+                  <button type="button" class="align-action-btn" data-cl-align="top" data-kit-tooltip="Align member cards top" aria-label="Align Top">${icons.alignTop(14)}<span>Top</span></button>
+                  <button type="button" class="align-action-btn" data-cl-align="center_y" data-kit-tooltip="Align member cards vertical center" aria-label="Align Center Vertical">${icons.alignCenterV(14)}<span>Center V</span></button>
+                  <button type="button" class="align-action-btn" data-cl-align="bottom" data-kit-tooltip="Align member cards bottom" aria-label="Align Bottom">${icons.alignBottom(14)}<span>Bottom</span></button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Distribute Members</label>
+                <div class="row" style="gap:6px">
+                  <button type="button" class="align-action-btn" data-cl-dist="horizontal" style="flex:1" data-kit-tooltip="Distribute member cards horizontally" aria-label="Distribute Horizontally">${icons.distributeH(14)}<span>Horizontal</span></button>
+                  <button type="button" class="align-action-btn" data-cl-dist="vertical" style="flex:1" data-kit-tooltip="Distribute member cards vertically" aria-label="Distribute Vertically">${icons.distributeV(14)}<span>Vertical</span></button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="cl-dist-gap">Spacing Gap (px, optional)</label>
+                <input id="cl-dist-gap" type="number" step="4" placeholder="Auto (even spacing)" value="${escapeHtml(state.alignGapPx)}"/>
+              </div>
+              <button type="button" class="btn-secondary" id="cl-select-members">Select All ${memberCount} Members</button>
+            ` : ''}
+            <div class="section-divider"></div>
             <div class="row-between">
               <button class="btn-secondary" id="cl-connect">${icons.connect(14)}<span>Connect From Cluster</span></button>
-              <button class="btn-danger" id="cl-delete">${icons.trash(14)}<span>Ungroup &amp; Delete</span></button>
+              <button class="btn-danger" id="cl-delete">${icons.trash(14)}<span>Delete Cluster</span></button>
             </div>
           </div>
         </div>
@@ -1327,7 +1487,6 @@ export function renderDrawer(): void {
             pushUndo();
             cl.timelineId = val;
             if (cl.timelineId && cl.timelineT == null) {
-              const members = state.story.nodes.filter((n) => n.clusterId === cl.id);
               const sw = spineWidth(state.story);
               const avgX = members.length > 0 ? members.reduce((acc, n) => acc + n.x, 0) / members.length : SPINE_X0 + sw / 2;
               cl.timelineT = Math.max(0, Math.min(100, ((avgX - SPINE_X0) / sw) * 100));
@@ -1341,6 +1500,56 @@ export function renderDrawer(): void {
         cl.timelineT = Number((e.target as HTMLInputElement).value);
         uiHooks.renderCanvasOnly();
         uiHooks.persistStory();
+      });
+      document.getElementById('cl-dist-gap')?.addEventListener('input', (e) => {
+        state.alignGapPx = (e.target as HTMLInputElement).value;
+      });
+      const memberIds = members.map((m) => m.id);
+      host.querySelectorAll('[data-cl-align]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const mode = (el as HTMLElement).dataset.clAlign as AlignMode;
+          pushUndo();
+          const moved = alignNodes(state.story, memberIds, mode);
+          if (moved > 0) {
+            if (mode === 'left' || mode === 'center_x' || mode === 'right') {
+              syncAnchoredClusterTimelineT(state.story, cl.id);
+            }
+            uiHooks.persistStory(true);
+            uiHooks.renderAll();
+            showStatus(`Aligned ${moved} cards in "${cl.title}".`, 2200, 'success');
+          }
+        });
+      });
+      host.querySelectorAll('[data-cl-dist]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const mode = (el as HTMLElement).dataset.clDist as DistributeMode;
+          const gapInput = document.getElementById('cl-dist-gap') as HTMLInputElement | null;
+          const raw = (gapInput ? gapInput.value : state.alignGapPx).trim();
+          state.alignGapPx = raw;
+          const gapPx = raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : undefined;
+          if (gapPx === undefined && memberIds.length < 3) {
+            showStatus('Enter a pixel gap or add a 3rd card to distribute evenly.', 3000, 'info');
+            return;
+          }
+          pushUndo();
+          const moved = distributeNodes(state.story, memberIds, mode, gapPx);
+          if (moved > 0) {
+            if (mode === 'horizontal') {
+              syncAnchoredClusterTimelineT(state.story, cl.id);
+            }
+            uiHooks.persistStory(true);
+            uiHooks.renderAll();
+            const suffix = gapPx !== undefined ? ` (${gapPx} px gap)` : '';
+            showStatus(`Distributed ${moved} cards in "${cl.title}" ${mode === 'horizontal' ? 'horizontally' : 'vertically'}${suffix}.`, 2200, 'success');
+          }
+        });
+      });
+      document.getElementById('cl-select-members')?.addEventListener('click', () => {
+        state.selectedClusterId = null;
+        state.selectedNodeIds = [...memberIds];
+        state.selectedNodeId = memberIds[memberIds.length - 1] ?? null;
+        state.activeDrawer = 'none';
+        uiHooks.renderAll();
       });
       document.getElementById('cl-connect')?.addEventListener('click', () => {
         state.branchMode = false;
@@ -1470,7 +1679,7 @@ export function renderDrawer(): void {
                 <label>Timeline Length (${Math.round(spineWidth(state.story))} px)</label>
                 <div class="row">
                   <button class="btn-secondary" id="tl-shorten" data-kit-tooltip="Shorten timeline by 360px">- Shorten</button>
-                  <input id="tl-length" type="range" min="600" max="4800" step="60" value="${Math.round(spineWidth(state.story))}" style="flex:1"/>
+                  <input id="tl-length" type="range" min="600" max="6000" step="60" value="${Math.round(spineWidth(state.story))}" style="flex:1"/>
                   <button class="btn-secondary" id="tl-extend" data-kit-tooltip="Extend timeline by 360px">+ Extend</button>
                 </div>
               </div>

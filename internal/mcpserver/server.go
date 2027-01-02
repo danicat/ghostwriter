@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -446,10 +447,14 @@ func (s *Server) registerModelTools() {
 	type graphInput struct {
 		StoryDir string `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
 	}
+	type storyGraphResponse struct {
+		*story.Story
+		CanvasGeometry story.CanvasGeometry `json:"canvasGeometry"`
+	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "get_story_graph",
 		Title:       "Get Story Graph",
-		Description: "Read the active Ghostwriter story's metadata, skills, timelines, branches, multimodal asset nodes (with coordinates and absolute file paths), clusters, and directed/bidirectional edges.",
+		Description: "Read the active Ghostwriter story's metadata, skills, timelines, branches, multimodal asset nodes (with coordinates and absolute file paths), clusters, edges, and canonical canvasGeometry (bounding boxes and pairwise node overlaps).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in graphInput) (*mcp.CallToolResult, any, error) {
 		s.storyMu.Lock()
 		defer s.storyMu.Unlock()
@@ -457,8 +462,12 @@ func (s *Server) registerModelTools() {
 		if err != nil {
 			return nil, nil, err
 		}
-		raw, _ := json.MarshalIndent(st, "", "  ")
-		return mcpui.StructuredResult[any](string(raw), st)
+		resp := storyGraphResponse{
+			Story:          st,
+			CanvasGeometry: story.ComputeCanvasGeometry(st),
+		}
+		raw, _ := json.MarshalIndent(resp, "", "  ")
+		return mcpui.StructuredResult[any](string(raw), resp)
 	})
 
 	// 3. update_story_meta
@@ -580,6 +589,17 @@ func (s *Server) registerModelTools() {
 			}
 		}
 
+		if in.X != nil && !isFinite(*in.X) {
+			return nil, nil, errors.New("x must be a finite number")
+		}
+		if in.Y != nil && !isFinite(*in.Y) {
+			return nil, nil, errors.New("y must be a finite number")
+		}
+		if in.TimelineT != nil && !isFinite(*in.TimelineT) {
+			return nil, nil, errors.New("timeline_t must be a finite number")
+		}
+
+		sw := story.SpineWidth(st)
 		t := 0.0
 		if node.TimelineID != "" {
 			if in.TimelineT != nil {
@@ -588,12 +608,12 @@ func (s *Server) registerModelTools() {
 				t = clamp(float64(len(st.Nodes)+1)*14.0, 8, 92)
 			}
 			node.TimelineT = t
-			node.X = 120 + (t/100.0)*mainTimelineLength(st)
+			node.X = story.SpineX0 + (t/100.0)*sw
 		} else {
 			node.TimelineT = 0
-			node.X = 120 + 0.5*mainTimelineLength(st)
+			node.X = story.SpineX0 + 0.5*sw
 		}
-		node.Y = 300 - 110
+		node.Y = story.SpineY - 110
 		if node.TimelineID != "" {
 			for _, tl := range st.Timelines {
 				if tl.ID == node.TimelineID {
@@ -601,7 +621,7 @@ func (s *Server) registerModelTools() {
 					if len(st.Nodes)%2 == 1 {
 						dir = 1.0
 					}
-					node.Y = 300 + tl.OffsetY + dir*115
+					node.Y = story.SpineY + tl.OffsetY + dir*115
 					break
 				}
 			}
@@ -612,16 +632,21 @@ func (s *Server) registerModelTools() {
 		if in.Y != nil {
 			node.Y = *in.Y
 		}
-		if in.X == nil || in.Y == nil {
+		if in.X == nil && in.Y == nil {
 			node.X, node.Y = avoidNodeCollision(st, node.X, node.Y)
 			if node.TimelineID != "" && in.TimelineT == nil {
-				node.TimelineT = clamp(((node.X-120)/mainTimelineLength(st))*100.0, 4, 96)
+				node.TimelineT = story.TimelineTFromX(node.X, st)
 			}
+		} else if in.X != nil && node.TimelineID != "" && in.TimelineT == nil {
+			node.TimelineT = story.TimelineTFromX(node.X, st)
 		}
 
 		st.Nodes = append(st.Nodes, node)
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
+		}
+		if s.scratch != nil && story.IsWithinDir(st.FolderPath, s.scratch.BaseDir()) {
+			s.syncScratchResourceLocked(st)
 		}
 		msg := fmt.Sprintf("Added %s node %q (%s) to story %q (rev %d).", node.Kind, node.Title, node.ID, st.Title, st.Revision)
 		return mcpui.StructuredResult[any](msg, map[string]any{"node": node, "story": st})
@@ -700,17 +725,31 @@ func (s *Server) registerModelTools() {
 			n.MimeType = mimeType
 			n.SizeBytes = size
 		}
+		if in.X != nil && !isFinite(*in.X) {
+			return nil, nil, errors.New("x must be a finite number")
+		}
+		if in.Y != nil && !isFinite(*in.Y) {
+			return nil, nil, errors.New("y must be a finite number")
+		}
+		if in.TimelineT != nil && !isFinite(*in.TimelineT) {
+			return nil, nil, errors.New("timeline_t must be a finite number")
+		}
+		prevTimelineID := n.TimelineID
 		if in.TimelineID != nil {
 			n.TimelineID = strings.TrimSpace(*in.TimelineID)
-		}
-		if in.TimelineT != nil {
-			n.TimelineT = clamp(*in.TimelineT, 0, 100)
 		}
 		if in.X != nil {
 			n.X = *in.X
 		}
 		if in.Y != nil {
 			n.Y = *in.Y
+		}
+		if in.TimelineT != nil {
+			n.TimelineT = clamp(*in.TimelineT, 0, 100)
+		} else if n.TimelineID == "" {
+			n.TimelineT = 0
+		} else if in.X != nil || (in.TimelineID != nil && prevTimelineID == "") {
+			n.TimelineT = story.TimelineTFromX(n.X, st)
 		}
 		if in.ClusterID != nil {
 			n.ClusterID = strings.TrimSpace(*in.ClusterID)
@@ -849,9 +888,10 @@ func (s *Server) registerModelTools() {
 		ForkT        *float64 `json:"fork_t,omitempty" jsonschema:"Updated fork point (0-100) for branches."`
 		MergeT       *float64 `json:"merge_t,omitempty" jsonschema:"Updated merge-back point (0-100) for branches."`
 		ClearMerge   bool     `json:"clear_merge,omitempty" jsonschema:"Set true to leave a branch open instead of merging back."`
-		OffsetY      *float64 `json:"offset_y,omitempty" jsonschema:"Updated vertical offset in pixels."`
-		Length       *float64 `json:"length,omitempty" jsonschema:"Updated Sacred Timeline spine length in canvas pixels (600-6000, default 960)."`
-		Color        *string  `json:"color,omitempty" jsonschema:"Updated accent hex color."`
+		OffsetY        *float64 `json:"offset_y,omitempty" jsonschema:"Updated vertical offset in pixels."`
+		Length         *float64 `json:"length,omitempty" jsonschema:"Updated Sacred Timeline spine length in canvas pixels (600-6000, default 960)."`
+		RescaleAnchors bool     `json:"rescale_anchors,omitempty" jsonschema:"When changing main spine length, rescale node/cluster/branch timelineT, forkT, and mergeT anchors to match human endcap spine resizing."`
+		Color          *string  `json:"color,omitempty" jsonschema:"Updated accent hex color."`
 	}
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "update_story_timeline",
@@ -907,7 +947,10 @@ func (s *Server) registerModelTools() {
 			tl.Color = strings.TrimSpace(*in.Color)
 		}
 		if in.Length != nil && tl.ID == "main" {
-			tl.Length = clamp(*in.Length, 600, 6000)
+			if !isFinite(*in.Length) {
+				return nil, nil, errors.New("length must be a finite number")
+			}
+			story.ResizeMainSpine(st, *in.Length, in.RescaleAnchors)
 		}
 		if tl.ID != "main" {
 			if in.ForkT != nil {
@@ -1229,8 +1272,14 @@ func (s *Server) registerModelTools() {
 		}
 		if in.TimelineID != nil {
 			cl.TimelineID = strings.TrimSpace(*in.TimelineID)
+			if cl.TimelineID == "" {
+				cl.TimelineT = 0
+			}
 		}
 		if in.TimelineT != nil {
+			if !isFinite(*in.TimelineT) {
+				return nil, nil, errors.New("timeline_t must be a finite number")
+			}
 			cl.TimelineT = clamp(*in.TimelineT, 0, 100)
 		}
 		addSet := map[string]bool{}
@@ -1248,20 +1297,17 @@ func (s *Server) registerModelTools() {
 			if remSet[st.Nodes[i].ID] && st.Nodes[i].ClusterID == cl.ID {
 				st.Nodes[i].ClusterID = ""
 			}
-			if st.Nodes[i].ClusterID == cl.ID {
-				if in.DX != nil {
-					st.Nodes[i].X += *in.DX
-					if st.Nodes[i].TimelineID != "" {
-						st.Nodes[i].TimelineT = clamp(((st.Nodes[i].X-120)/mainTimelineLength(st))*100.0, 0, 100)
-					}
-				}
-				if in.DY != nil {
-					st.Nodes[i].Y += *in.DY
-				}
+		}
+		if in.DX != nil || in.DY != nil {
+			if err := story.TranslateCluster(st, cl.ID, in.DX, in.DY, in.TimelineT != nil); err != nil {
+				return nil, nil, err
 			}
 		}
 		if err := s.store.SaveStory(st); err != nil {
 			return nil, nil, err
+		}
+		if s.scratch != nil && story.IsWithinDir(st.FolderPath, s.scratch.BaseDir()) {
+			s.syncScratchResourceLocked(st)
 		}
 		msg := fmt.Sprintf("Updated cluster %q (%s, rev %d).", cl.Title, cl.ID, st.Revision)
 		return mcpui.StructuredResult[any](msg, map[string]any{"cluster": *cl, "story": st})
@@ -1314,6 +1360,232 @@ func (s *Server) registerModelTools() {
 		}
 		msg := fmt.Sprintf("Deleted cluster %s (rev %d).", in.ClusterID, st.Revision)
 		return mcpui.StructuredResult[any](msg, map[string]any{"deletedClusterId": in.ClusterID, "story": st})
+	})
+
+	// 15b. position_story_elements (atomic batch positioning & deterministic pixel alignment)
+	type positionNodePatch struct {
+		NodeID     string   `json:"node_id" jsonschema:"ID of the node to position."`
+		X          *float64 `json:"x,omitempty" jsonschema:"Exact canvas center X coordinate in pixels."`
+		Y          *float64 `json:"y,omitempty" jsonschema:"Exact canvas center Y coordinate in pixels."`
+		TimelineID *string  `json:"timeline_id,omitempty" jsonschema:"Timeline ID to attach to (empty string '' to detach)."`
+		TimelineT  *float64 `json:"timeline_t,omitempty" jsonschema:"Timeline anchor position (0-100). If omitted while x changes on an anchored node, computed from x so the tether stays straight."`
+	}
+	type positionTimelinePatch struct {
+		TimelineID     string   `json:"timeline_id" jsonschema:"Timeline ID to position (main or branch-...)."`
+		OffsetY        *float64 `json:"offset_y,omitempty" jsonschema:"Vertical offset in pixels from SPINE_Y (300) for non-main branches."`
+		ForkT          *float64 `json:"fork_t,omitempty" jsonschema:"Fork point (0-100) for non-main branches."`
+		MergeT         *float64 `json:"merge_t,omitempty" jsonschema:"Merge-back point (0-100) for non-main branches."`
+		ClearMerge     bool     `json:"clear_merge,omitempty" jsonschema:"Set true to leave a branch open instead of merging back."`
+		Length         *float64 `json:"length,omitempty" jsonschema:"Sacred Timeline spine length in pixels (600-6000) for main timeline."`
+		RescaleAnchors bool     `json:"rescale_anchors,omitempty" jsonschema:"When changing main spine length, rescale node/cluster/branch timeline anchors like human endcap resizing."`
+	}
+	type positionClusterPatch struct {
+		ClusterID  string   `json:"cluster_id" jsonschema:"Cluster ID to position."`
+		TimelineID *string  `json:"timeline_id,omitempty" jsonschema:"Timeline ID to anchor this cluster to (empty string '' to detach)."`
+		TimelineT  *float64 `json:"timeline_t,omitempty" jsonschema:"Timeline anchor position (0-100)."`
+		DX         *float64 `json:"dx,omitempty" jsonschema:"Translate all member nodes horizontally by dx pixels (also updates anchored cluster and member timelineT)."`
+		DY         *float64 `json:"dy,omitempty" jsonschema:"Translate all member nodes vertically by dy pixels."`
+	}
+	type positionElementsInput struct {
+		StoryDir   string                  `json:"story_dir" jsonschema:"Absolute path to the *.ghostwriter story folder."`
+		Nodes      []positionNodePatch     `json:"nodes,omitempty" jsonschema:"Exact coordinates and optional timeline anchor updates for multiple nodes."`
+		Timelines  []positionTimelinePatch `json:"timelines,omitempty" jsonschema:"Exact position/span updates for timelines and branches."`
+		Clusters   []positionClusterPatch  `json:"clusters,omitempty" jsonschema:"Anchor or relative (dx, dy) translation updates for clusters."`
+		NodeIDs    []string                `json:"node_ids,omitempty" jsonschema:"Explicit list of node IDs to align and/or distribute deterministically."`
+		Align      string                  `json:"align,omitempty" jsonschema:"Deterministic alignment on node_ids: left, center_x, right, top, center_y, or bottom."`
+		Distribute string                  `json:"distribute,omitempty" jsonschema:"Deterministic spacing on node_ids: horizontal or vertical."`
+		Gap        *float64                `json:"gap,omitempty" jsonschema:"Optional exact pixel gap between adjacent card borders for distribute (when omitted, distributes evenly between first and last card)."`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "position_story_elements",
+		Title:       "Position & Align Story Elements",
+		Description: "Atomically set exact pixel coordinates for multiple nodes, timelines, and clusters in one revision update, and/or apply deterministic pixel alignment (left, center_x, right, top, center_y, bottom) and spacing distribution (horizontal, vertical, optional gap px) on explicit node_ids.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in positionElementsInput) (*mcp.CallToolResult, any, error) {
+		s.storyMu.Lock()
+		defer s.storyMu.Unlock()
+		st, err := s.loadStoryForModeLocked(in.StoryDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		alignMode := strings.ToLower(strings.TrimSpace(in.Align))
+		distMode := strings.ToLower(strings.TrimSpace(in.Distribute))
+		if len(in.Nodes) == 0 && len(in.Timelines) == 0 && len(in.Clusters) == 0 && alignMode == "" && distMode == "" {
+			if len(in.NodeIDs) > 0 {
+				return nil, nil, errors.New("node_ids requires align and/or distribute")
+			}
+			return nil, nil, errors.New("provide at least one positioning update (nodes, timelines, clusters) or align/distribute with node_ids")
+		}
+
+		// Fail-closed pre-validation of all IDs and numeric values before mutating st.
+		nodeIdx := make(map[string]int, len(st.Nodes))
+		for i, n := range st.Nodes {
+			nodeIdx[n.ID] = i
+		}
+		tlIdx := make(map[string]int, len(st.Timelines))
+		for i, tl := range st.Timelines {
+			tlIdx[tl.ID] = i
+		}
+		clIdx := make(map[string]int, len(st.Clusters))
+		for i, cl := range st.Clusters {
+			clIdx[cl.ID] = i
+		}
+
+		for _, p := range in.Timelines {
+			if _, ok := tlIdx[p.TimelineID]; !ok {
+				return nil, nil, fmt.Errorf("timeline %q not found", p.TimelineID)
+			}
+			if (p.OffsetY != nil && !isFinite(*p.OffsetY)) ||
+				(p.ForkT != nil && !isFinite(*p.ForkT)) ||
+				(p.MergeT != nil && !isFinite(*p.MergeT)) ||
+				(p.Length != nil && !isFinite(*p.Length)) {
+				return nil, nil, fmt.Errorf("timeline %q has non-finite numeric parameter", p.TimelineID)
+			}
+		}
+		for _, p := range in.Nodes {
+			if _, ok := nodeIdx[p.NodeID]; !ok {
+				return nil, nil, fmt.Errorf("node %q not found", p.NodeID)
+			}
+			if (p.X != nil && !isFinite(*p.X)) ||
+				(p.Y != nil && !isFinite(*p.Y)) ||
+				(p.TimelineT != nil && !isFinite(*p.TimelineT)) {
+				return nil, nil, fmt.Errorf("node %q has non-finite numeric parameter", p.NodeID)
+			}
+		}
+		for _, p := range in.Clusters {
+			if _, ok := clIdx[p.ClusterID]; !ok {
+				return nil, nil, fmt.Errorf("cluster %q not found", p.ClusterID)
+			}
+			if (p.TimelineT != nil && !isFinite(*p.TimelineT)) ||
+				(p.DX != nil && !isFinite(*p.DX)) ||
+				(p.DY != nil && !isFinite(*p.DY)) {
+				return nil, nil, fmt.Errorf("cluster %q has non-finite numeric parameter", p.ClusterID)
+			}
+		}
+		if alignMode != "" {
+			switch alignMode {
+			case story.AlignLeft, story.AlignCenterX, story.AlignRight, story.AlignTop, story.AlignCenterY, story.AlignBottom:
+			default:
+				return nil, nil, fmt.Errorf("invalid align mode %q: must be left, center_x, right, top, center_y, or bottom", in.Align)
+			}
+		}
+		if distMode != "" {
+			switch distMode {
+			case story.DistributeHorizontal, story.DistributeVertical:
+			default:
+				return nil, nil, fmt.Errorf("invalid distribute mode %q: must be horizontal or vertical", in.Distribute)
+			}
+			if in.Gap != nil && !isFinite(*in.Gap) {
+				return nil, nil, errors.New("gap must be a finite number")
+			}
+		}
+		if alignMode != "" || distMode != "" {
+			seen := map[string]bool{}
+			for _, id := range in.NodeIDs {
+				clean := strings.TrimSpace(id)
+				if _, ok := nodeIdx[clean]; !ok {
+					return nil, nil, fmt.Errorf("node %q in node_ids not found", id)
+				}
+				seen[clean] = true
+			}
+			if len(seen) < 2 {
+				return nil, nil, errors.New("align and distribute require at least 2 distinct node_ids")
+			}
+		}
+
+		// 1. Timelines (apply first so spine length updates apply to subsequent timelineT calculations)
+		for _, p := range in.Timelines {
+			tl := &st.Timelines[tlIdx[p.TimelineID]]
+			if p.Length != nil && tl.ID == "main" {
+				story.ResizeMainSpine(st, *p.Length, p.RescaleAnchors)
+			}
+			if tl.ID != "main" {
+				if p.ForkT != nil {
+					tl.ForkT = clamp(*p.ForkT, 5, 90)
+				}
+				if p.ClearMerge {
+					tl.MergeT = nil
+				} else if p.MergeT != nil {
+					v := clamp(*p.MergeT, 0, 98)
+					tl.MergeT = &v
+				}
+				if p.OffsetY != nil {
+					tl.OffsetY = *p.OffsetY
+				}
+			}
+		}
+
+		// 2. Nodes (verbatim pixel coordinates, straight tether sync when timeline_t omitted)
+		for _, p := range in.Nodes {
+			n := &st.Nodes[nodeIdx[p.NodeID]]
+			prevTimelineID := n.TimelineID
+			if p.TimelineID != nil {
+				n.TimelineID = strings.TrimSpace(*p.TimelineID)
+			}
+			if p.X != nil {
+				n.X = *p.X
+			}
+			if p.Y != nil {
+				n.Y = *p.Y
+			}
+			if p.TimelineT != nil {
+				n.TimelineT = clamp(*p.TimelineT, 0, 100)
+			} else if n.TimelineID == "" {
+				n.TimelineT = 0
+			} else if p.X != nil || (p.TimelineID != nil && prevTimelineID == "") {
+				n.TimelineT = story.TimelineTFromX(n.X, st)
+			}
+		}
+
+		// 3. Clusters (anchor updates and relative (dx, dy) member translations)
+		for _, p := range in.Clusters {
+			cl := &st.Clusters[clIdx[p.ClusterID]]
+			if p.TimelineID != nil {
+				cl.TimelineID = strings.TrimSpace(*p.TimelineID)
+				if cl.TimelineID == "" {
+					cl.TimelineT = 0
+				}
+			}
+			if p.TimelineT != nil {
+				cl.TimelineT = clamp(*p.TimelineT, 0, 100)
+			}
+			if p.DX != nil || p.DY != nil {
+				if err := story.TranslateCluster(st, cl.ID, p.DX, p.DY, p.TimelineT != nil); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+
+		// 4. Deterministic alignment on explicit node_ids
+		alignedCount := 0
+		if alignMode != "" {
+			alignedCount, err = story.AlignNodes(st, in.NodeIDs, alignMode)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+
+		// 5. Deterministic distribution on explicit node_ids
+		distributedCount := 0
+		if distMode != "" {
+			distributedCount, err = story.DistributeNodes(st, in.NodeIDs, distMode, in.Gap)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+
+		if err := s.store.SaveStory(st); err != nil {
+			return nil, nil, err
+		}
+		if s.scratch != nil && story.IsWithinDir(st.FolderPath, s.scratch.BaseDir()) {
+			s.syncScratchResourceLocked(st)
+		}
+		geom := story.ComputeCanvasGeometry(st)
+		msg := fmt.Sprintf("Positioned story elements atomically (rev %d: %d node patch(es), %d timeline patch(es), %d cluster patch(es), %d aligned, %d distributed, %d overlap(s)).",
+			st.Revision, len(in.Nodes), len(in.Timelines), len(in.Clusters), alignedCount, distributedCount, len(geom.Overlaps))
+		return mcpui.StructuredResult[any](msg, map[string]any{
+			"story":          st,
+			"canvasGeometry": geom,
+		})
 	})
 
 	// 16. list_stories
@@ -2515,13 +2787,8 @@ func (s *Server) registerAppTools() {
 	})
 }
 
-func mainTimelineLength(st *story.Story) float64 {
-	for _, tl := range st.Timelines {
-		if tl.ID == "main" && tl.Length > 0 {
-			return tl.Length
-		}
-	}
-	return 960.0
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func hasStoryEndpoint(st *story.Story, id string) bool {
